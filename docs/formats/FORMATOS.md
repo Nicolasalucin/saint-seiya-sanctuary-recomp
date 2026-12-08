@@ -55,7 +55,7 @@ líneas          un u16 por carácter + terminador 0x0000 0x00FF
   UTF-16 en japonés. Lector de referencia: `re_previa/tools_re/msg_text.py` (`msg_units`).
 - **Secuencias de control** dentro de una línea: `0x0000, cmd, 0x0001, arg`
   - `cmd 0x00C8` glifo de botón, `arg` = código de botón: `0x0D`, `0x0E` (los dos golpes
-    débiles: las COMBINATION A/B/C solo mezclan esos dos), `0x0F` (botón de técnica),
+    débiles: las tres cadenas básicas solo mezclan esos dos), `0x0F` (botón de técnica),
     `0x11` (el que se combina con 0x0F y con los golpes). El mapeo a puño / patada /
     especial / guardia tiene **confianza media** (sale de cómo se combinan, no del código).
   - `cmd 0x0016` color on/off (`arg` 1/0): envuelve el icono del indicador «GE» de los supers.
@@ -69,10 +69,10 @@ línea 0        en blanco (dos espacios de ancho completo)
 línea 1+2i     NOMBRE de la técnica i
 línea 2+2i     NOTACIÓN DE ENTRADA de la técnica i (glifos de botón + texto de condición)
 ```
-- 8 a 10 técnicas por personaje, siempre en el mismo orden: COMBINATION A (5× `0x0D`),
+- 8 a 10 técnicas por personaje, siempre en el mismo orden: cadena básica A (5× `0x0D`),
   B (2× `0x0D` + 3× `0x0E`), C (5× `0x0E`), la técnica de `0x0F`, la misma «mientras
   corres», `→ + 0x0F`, `0x11 + 0x0F`, el lanzamiento (`0x11 + 0x0D(0x0E)`) y 1–3 supers
-  («Suelta `0x0F` tras el 1º/2º/3º indicador GE», con el nombre en color).
+  (con texto de condición sobre el momento de soltar `0x0F` y el nombre en color).
 - **No hay** índices de clip, ventanas de cuadros (startup/active/recovery), daño,
   knockback ni consumo de energía numérico: es la pantalla de ayuda de comandos.
   Lo aprovechable para el motor son los nombres, las cadenas de botones (de ahí salen los
@@ -373,7 +373,7 @@ los cortos; 12–14 y 18 = poses estáticas; 15 = 49 en el sitio con mucha rotac
 `tools/extract/clip_roles_ps2.json` con el motivo y la confianza de cada entrada.
 
 **Los golpes básicos NO son los slots 25–29.** La lectura inicial (cinco seguidos con avance
-monótono = cadena COMBINATION) no resiste la medición de pose: en esos cinco la inclinación
+monótono = cadena básica) no resiste la medición de pose: en esos cinco la inclinación
 media del torso va de 52° a 111° (el idle está en 36° y un cuerpo horizontal pasa de 85°), la
 cadera baja hasta 2.32 en el 26 y el 28 (de pie ronda 7–9.5) y la mano casi no se extiende
 (velocidad punta ≤ 1.5). Son ataques acrobáticos: el 25 es una plancha horizontal. Los golpes
@@ -568,14 +568,14 @@ familias de musica y ninguna se llama `menu` ni `title`:
 
 | Serie | ids AFS | cant. | tamano |
 |---|---|---|---|
-| `b01.adx` … `b106.adx` (+ `b14holiday.adx`) | 61-105 | 45 | 317 KB - 5,3 MB |
-| `bgm_00.adx` … `bgm_106.adx` | 208-314 | 107 | 317 KB - 5,6 MB |
+| `bNN.adx` (y una variante con sufijo) | 61-105 | 45 | 317 KB - 5,3 MB |
+| `bgm_NN.adx` | 208-314 | 107 | 317 KB - 5,6 MB |
 
 Por **duracion**: 46 pasan de 60 s (todas de esas dos series) y 2095 no llegan a 5 s (voces
-y efectos). Las mas largas son `bgm_74` (id 289, 103,66 s) y `bgm_57` (id 272, 103,29 s),
+y efectos). Las mas largas son los ids 289 (103,66 s) y 272 (103,29 s),
 estereo a 48 kHz.
 
-**Musica del menu principal: id 61 (`b01.adx`)** — 26,45 s, estereo, 48 kHz, 1 269 793
+**Musica del menu principal: id 61** — 26,45 s, estereo, 48 kHz, 1 269 793
 muestras; es un bucle corto. **Verificado por experimento, no por nombre ni de oido**:
 `re_previa/docs/FINDINGS.md` F-0106 documenta una corrida en la que se reemplazo el
 contenido del id 61 por un tono de prueba y ese tono sono en las tres estancias del menu
@@ -602,7 +602,7 @@ Cabecera de `swdm` (little-endian, verificada contra 8211/8212/8213):
 
 ```
 +0x00  char[4]   "swdm"
-+0x20  char[16]  nombre del banco, ascii ("se_system_menu")
++0x20  char[16]  nombre del banco, ascii
 +0x38  u32       cuantas muestras trae        (34 en 8213, 9 en 8212)
 +0x48  u32       tamano del bloque de datos
 +0x4C  u32       offset del bloque de datos, dentro de la entrada
@@ -641,19 +641,18 @@ frecuencia de los ADX de musica.
 
 ### Que efecto es cual (por el nombre interno del estudio)
 
-Los nombres del banco 8213 estan en japones y dicen que es cada uno. Los cuatro que usa el
-motor hoy (ver `assets/ui_sounds.json`), **identificados por nombre, no por experimento**:
+Cada registro del banco 8213 trae el nombre original de su muestra, que dice para que es. Los cuatro
+que usa el motor hoy (ver `assets/ui_sounds.json`), **identificados por nombre, no por experimento**:
 
-| # | Nombre interno | Dura | Evento del motor |
-|---|---|---|---|
-| 1 | `メイン決定2` (decision principal) | 1,069 s | `confirmar` |
-| 9 | `キャラセレクト5` (seleccion de personaje) | 0,243 s | `mover` |
-| 30 | `ステージセレクト` (seleccion de fase) | 0,164 s | `caja` |
-| 33 | `スタート4eq` (START) | 0,900 s | `empezar` |
+| # | Dura | Evento del motor |
+|---|---|---|
+| 1 | 1,069 s | `confirmar` |
+| 9 | 0,243 s | `mover` |
+| 30 | 0,164 s | `caja` |
+| 33 | 0,900 s | `empezar` |
 
 El banco **no trae ninguna muestra de cancelar/volver**: por eso ese evento queda vacio.
-Tambien hay un `箱開き` (apertura de caja, #29) que es el candidato obvio para la apertura
-de la Caja de Pandora al confirmar un modo, todavia sin cablear.
+La muestra #29 es el candidato obvio para la apertura al confirmar un modo, todavia sin cablear.
 
 ## AN2D — animacion 2D de interfaz — **parcial**
 
