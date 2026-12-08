@@ -10,6 +10,29 @@ El ejecutable (`ps2run`) tiene dos opciones independientes. Al arrancar, el log 
 
 Una opción dada en la línea de comandos manda sobre la variable de entorno equivalente (`PS2_FAST_GFX`, `PS2_NO_LIMIT`, `PS2_FPS_CAP`) y sobre `switches.txt`. Sin la opción valen las variables, como antes. `ps2run --help` muestra este resumen.
 
+## Bajones al romperse un pilar en la 940MX (F-0108)
+
+En la GeForce 940MX de pruebas, las rupturas de pilares con mucho polvo bajan los cuadros porque la placa no alcanza a
+dibujarlas. **`--mode fast`** (en el launcher, «Modo gráfico») mejora la fluidez a cambio de menor precisión visual. Medido
+en esa PC, en ventana, con entrada automática en el mapa de Tauro: el peor tramo pasó de 31 a 39 cuadros por segundo y otro de 43 a 50.
+Fue una corrida por caso; no siempre llega a 50. No se midió en otras placas (con una de entrada vale la pena probarlo) ni se comparó la imagen en esos tramos.
+
+## Equipos de gama baja / Intel HD: `--light-particles` (F-0110)
+
+En el launcher, casilla «Partículas livianas»; apagada por defecto. En tandas con una masa de partículas translúcidas sueltas (el polvo de una
+ruptura, y también la transición previa a la pelea) dibuja una de cada dos. **No es exacto**: se ve menos polvo, menos rocas y menos chispas. La mejora es chica. Medido en una i7-7500U,
+en ventana y con entrada automática, en el mapa de Tauro (940MX en la primera ruptura: dos corridas; el resto, una):
+
+| Cuadros por segundo | apagada | encendida |
+|---|---|---|
+| 940MX, ruptura de pilar | 31 | 34 |
+| 940MX, otra ruptura en Tauro | 43 | 43 |
+| Intel HD 620, ruptura de pilar | 12,5 | 14 |
+| Intel HD 620, otra ruptura en Tauro | 20 | 20 |
+
+No mejora menús ni selección (en la HD 620 siguen en unos 17). No se probó en otras PC ni se miró la imagen en movimiento. Para la 940MX,
+`--mode fast` (arriba) rindió más en las rupturas.
+
 ## Niveles de `--fps`
 
 | Valor | Qué hace | Variable que fija |
@@ -69,7 +92,43 @@ En el launcher: casillas «Nitidez de ventana», «Volcar texturas» y «Cargar 
 3. Deja en la carpeta **solo los archivos que editaste** además del `textures_index.tsv`: cargar un `.png` sin cambios no siempre reproduce la imagen original (en una prueba, 11 archivos sin editar cambiaron 70 de 180 capturas).
 4. Marca «Cargar texturas» (o `--load-textures textures`). Se pueden usar las dos casillas a la vez.
 
-**Límites:** los nombres son las claves de contenido de este runtime; **no sirven los packs de PCSX2** (otros hashes). Las capturas de pantalla y las páginas de texto dinámico no se deben editar. La música propia (`--custom-bgm`) **no está implementada** (queda para después de la v1.0.0; ver F-0099 en `docs/re/FINDINGS.md`).
+**Límites:** los nombres son las claves de contenido de este runtime; **no sirven los packs de PCSX2** (otros hashes). Las capturas de pantalla y las páginas de texto dinámico no se deben editar. Para música y voces propias ver «Voces y música propias» más abajo.
+
+## Voces: francés o japonés (F-0105)
+
+No es una opción de `ps2run`: la tiene el juego. Para quitar las voces en francés: `Options -> Sound -> Voice Selection -> Japanese`
+(`French` es lo que vino por defecto en la prueba). Comprobado en la pantalla del propio juego corriendo en el port; no se comprobó si
+queda guardado. **El disco original no trae doblaje oficial en español.** `--language` es el idioma de la consola y no tiene relación
+demostrada con las voces.
+
+## Voces y música propias: `--custom-audio` (F-0106)
+
+| Opción | Variable | Qué hace |
+|---|---|---|
+| `--custom-audio <carpeta>` | `PS2_CUSTOM_AUDIO=<carpeta>` | Cada archivo `<id>.wav`, `<id>.ogg` o `<id>.adx` de la carpeta reemplaza a la entrada `<id>` de `DATA/AFSDATA.AFS`. Apagada por defecto. |
+| — | `PS2_AFS_LOG=<archivo>` | Anota el id de cada entrada que el juego lee del disco (una línea cada vez que cambia). Sirve para saber qué audio reemplazar. |
+
+En el launcher: casilla «Audio propio»; la carpeta es `audio` junto a la memory card.
+
+- Los id salen de `python tools/re/audio_map.py --iso <imagen>` (columna `id` de `build/audio_map.csv`). Los nombres de archivo del disco
+  se repiten entre carpetas; el id no.
+- `.wav`: PCM de 8, 16, 24 o 32 bits o flotante de 32. `.ogg`: Vorbis (no Opus); la preparación baja el decodificador `stb_vorbis`, y
+  sin él solo sirven `.wav` y `.adx`. `.adx`: se usa tal cual y debe tener los mismos canales que el original.
+- `.wav` y `.ogg` se convierten a ADX con los canales y la frecuencia del original (la conversión de frecuencia es lineal, sin filtro).
+  ADX comprime con pérdida. En un `.adx` propio la frecuencia y el bucle son los del archivo.
+- Si dos archivos nombran el mismo id se usa uno (primero `.adx`, después `.wav`, después `.ogg`) y se avisa; si ese falla, no se
+  prueba con el otro.
+- Puede ser más largo o más corto que el original. No comprobamos que las escenas esperen al final de una voz más larga: conviene
+  respetar la duración original.
+- Si el original está en bucle, un reemplazo `.wav` u `.ogg` se repite entero (no hay forma de marcar una introducción en `.wav`/`.ogg`). El juego repitió
+  un bucle de 18 s y no uno de 4 s, así que lo que dure menos de 20 s se escribe varias veces seguidas.
+- Los reemplazos se convierten al arrancar y quedan en memoria (unos 3,2 MB por minuto en estéreo a 48 kHz). Límites: 256 MB por
+  archivo, 20 minutos por reemplazo (`.wav` y `.ogg`) y 1 GB entre todos.
+- **Estados guardados** (`--save-state`, guardado rápido) y grabaciones: usalos con la misma configuración de audio propio con la que
+  se crearon. El juego puede tener en memoria las posiciones del archivo reordenado; mezclar configuraciones no se probó.
+- Con la opción apagada no cambia nada. Con ella encendida, el archivo de datos se le presenta al juego reordenado: **no cuenta como
+  modo exacto**.
+- Un archivo que no se puede usar se avisa en el registro (líneas `[audio-files]`) y suena el del disco.
 
 ## FPS suavizados: `--smooth-fps` (F-0100)
 
@@ -77,7 +136,7 @@ Sin esta opción, `--fps 60` (o más) **acelera el juego**: cada cuadro emulado 
 
 | Opción | Variable | Qué hace |
 |---|---|---|
-| `--smooth-fps` | `PS2_SMOOTH_FPS=1` | Apagada por defecto. Con `--fps 60`, `120`, `180`, `240` o `unlimited`: el juego, el sonido y los controles siguen al reloj de la consola (1x). La ventana muestra los cuadros que hace el juego. **No sube los cuadros por segundo en pantalla.** Con `native` o `50` no hace nada (lo avisa en el registro). Solo en ventana. |
+| `--smooth-fps` | `PS2_SMOOTH_FPS=1` | En `ps2run` está apagada por defecto; **el launcher la marca solo al elegir 60 FPS o más** (se puede destildar si se busca cámara rápida; volver a elegir un tope de 60 o más, o aplicar un perfil que lo tenga, la marca otra vez). Con `--fps 60`, `120`, `180`, `240` o `unlimited`: el juego, el sonido y los controles siguen al reloj de la consola (1x). La ventana muestra los cuadros que hace el juego. **No sube los cuadros por segundo en pantalla.** Con `native` o `50` no hace nada (lo avisa en el registro). Solo en ventana. |
 
 - Con `--fps-counter`, el contador muestra las imágenes nuevas por segundo y, entre paréntesis, los fotogramas del juego. En partes de la pelea el juego cambia la imagen menos de 50 veces por segundo.
 - `PS2_SMOOTH_LOG=1` escribe una línea por segundo con esas dos cifras.

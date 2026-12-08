@@ -61,7 +61,7 @@ Formato y reglas: skill `re-findings`. Numeración correlativa F-0001, F-0002…
 ### F-0009 · — · contenido del AFS por extensión (confianza: alta para los conteos por extensión y firma, y para TIM2; media para identificar los .ADX como ADX; baja para el resto, solo firmas)
 - Qué hace: conteo por extensión del nombre y firma de los primeros 4 B: ADX 4177 (4119 empiezan con `80 00 00 24`; los otros 58 empiezan con `80 00` y un segundo par de bytes distinto; el patrón `80 00` + desplazamiento coincide con la cabecera ADX, pero solo se comprobaron 4 bytes y la extensión, no el resto de la cabecera: es una inferencia); TM2 200 (todos "TIM2"); BIN 2688 (`FJF\0` 1186, "CMPS" 806, `53 43 01 00` 368, otros); TPL 896 ("CMPS" 582, `FJF\0` 314); GMI 155 ("CMPS" 126, `19 03 04 20` 29); JNT 48 (`FJF\0`); GLI 48 y GLC 30 (`03 02 05 20`); MPL 38 (`FJF\0`); CMB 27 (`BMC\0`); RAW 2; GAI 1.
 - Evidencia: lectura de firmas de los primeros 4 B de cada entrada del AFS.
-- Pendiente: los formatos FJF\0, CMPS, SC\1\0, BMC\0 y `03 02 05 20` NO están identificados. No se afirma nada sobre ellos; en particular, no se afirma que CMPS esté comprimido. Documentar cada uno en docs/formats/ con herramienta de lectura en tools/formats/.
+- Pendiente: los formatos FJF\0, CMPS, SC\1\0, BMC\0 y `03 02 05 20` NO están identificados. No se afirma nada sobre ellos; en particular, no se afirma que CMPS esté comprimido. Documentar cada uno en docs/formats/ con herramienta de lectura en tools/formats/. (2026-12-03: `CMPS` es LZSS y `SC` son los guiones de escena, ver F-0107.)
 - Relacionado: F-0008
 
 ### F-0010 · — · rutas de archivo embebidas en el ELF (confianza: media; las cadenas existen, pero la cuenta depende de un criterio heurístico)
@@ -137,6 +137,263 @@ Formato y reglas: skill `re-findings`. Numeración correlativa F-0001, F-0002…
 - Cobertura: la traza de esta corrida (3092 entradas: 1188 inicios de función, 1264 interiores, 514 etiquetas dentro de función, **124 etiquetas huérfanas y 2 sin cubrir**) dejaba 126 entradas sin cubrir con el criterio estricto sobre el mapa de 10 657 funciones; se sumaron a `config/symbols/dynamic_entries.csv` (finding F-0024). Mapa resultante: **10 787 funciones**; dos reconstrucciones desde cero dan el mismo sha256 (`351C7632…F776`, F-0016) y las cuatro trazas (712, 2216, 2269, 3092 entradas) dan 0 sin cubrir en modo estricto.
 - Pendiente: medir PCSX2 en la misma escena; explorar más modos (Historia, Zodiac Holiday, otros personajes y escenarios) y compilar sus microprogramas; automatizar "explorar y compilar" como paso del flujo.
 - Relacionado: F-0018, F-0022, F-0023
+
+### F-0113 · — · textos `msg*_sp.bin` a latino: exportar, convertir (solo `Atenea`) y reempaquetar; el paso 2 (lectura desde `saves\scn\`) se hizo después (`custom-scn.patch`) (2026-12-04)
+- **Cómo se reproduce:** `python -I tools/re/msg_latino.py export --iso <iso> --out build/msg_sp.csv` (CSV en `build/`, ignorada por git) y `python -I tools/re/msg_latino.py apply --iso <iso> --csv build/msg_sp.csv --out build/msg_sp_out`. Pruebas sintéticas: `python -m unittest tests.test_msg_latino`.
+- **Alcance (confianza: alta):** 43 archivos `comic/**/msg*_sp.bin`, 1620 líneas. `comic/scn/*_sp.bin` son guiones `SC` (F-0107), no textos: no entran. Los 30 `FJF` de F-0112 no tienen idioma identificado y no entran.
+- **Líneas que no se traducen (confianza: alta, medida):** 82 de las 1620 tienen kana, kanji o símbolos de ancho completo, así que el archivo `_sp` no es solo castellano. La herramienta las deja tal cual y lo marca en `revisar`.
+- **Sustitución hecha (confianza: alta para el conteo):** `Atenea` → `Athena` en 66 líneas, comprobado línea a línea contra la ISO (las demás no cambian). Ningún otro cambio de texto.
+- **Para revisar a mano (no cambiado):** 29 líneas con `vosotros` (6), `sois`, `os`, y formas `-áis` (`preocupáis`, `visitáis`, `moriréis`, `daréis`). Los cambios a `ustedes` y las conjugaciones quedan para una persona.
+- **No verificado:** que el juego muestre el texto nuevo, que quepa en pantalla (la herramienta no mide ancho ni paginación) y que las líneas cambiadas sigan sincronizadas con la voz. El `Athena` más largo o corto no se midió.
+- **Salida (provisional):** `apply` escribe `<id>.bin` con el id de entrada del AFS (la posición en la tabla, igual que `scene_script.py`) y `indice.csv`. Es el mismo espacio de ids que `--custom-audio`, pero el runtime todavía no lee esos archivos.
+- **Pendiente (paso 2):** el hook de lectura en el runtime (`C:\ss-exp\ps2-native-recomp`, repo con cambios sin commitear de otro trabajo) necesita `custom_audio::Layout` para reemplazo crudo, reconstruir `ps2run` y correr la puerta 450/450. No se hizo en esta sesión.
+- **Actualización (anotada el 2026-12-07):** el paso 2 se hizo después, según STATUS (2026-12-04), con un cambio en `custom_audio.cpp` que desde F-0115 está en `patches/ps2-native-recomp/custom-scn.patch`.
+
+### F-0112 · — · `FJF\0`: los 30 `msg*.bin` de `battle/`, `holiday/`, `pope/`, `title/` y `result/` son el mismo formato de F-0107 precedido de 64 bytes de cabecera (2026-12-04)
+- **Cómo se reproduce:** `python -I tools/re/msg_text.py --iso <iso>` → `FJF identico: 30`; pruebas en `tests/test_msg_text.py`.
+- **Medido (confianza: alta):** en los 30, `d[0x40:]` cumple el formato de F-0107 y se reconstruye byte a byte (30 de 30). Los primeros 64 bytes son `46 4a 46 00 07 00 00 40 40 00 00 00` seguido de u32 que no se interpretan.
+- **No identificado (confianza: ninguna):** qué significan los 52 bytes de cabecera siguientes (p. ej. `battle/msg_story.bin` tiene un u32 de 144 en +12). No se afirma que sean tamaños. Tampoco el idioma de esos archivos: no tienen sufijo `_sp`, así que no entran en F-0113.
+- **No hay compresión:** el cuerpo se lee como UTF-16 directo; no hizo falta descomprimir nada.
+
+### F-0111 · — · `msg*.bin`: el formato de F-0107 se reconstruye byte a byte en 258 de 288 archivos; 30 con firma `FJF\0` no tienen formato identificado (2026-12-04)
+- **Cómo se reproduce:** `python -I tools/re/msg_text.py --iso <iso>` (solo cuenta) y `python -m unittest tests.test_msg_text` (sin datos del juego). Resultado: `msg*.bin: 288 {'FJF, sin identificar': 30, 'identico': 258}`.
+- **Hecho (confianza: alta):** para los 258 con el formato de F-0107, `u16 N` + N offsets + líneas UTF-16LE da el mismo archivo byte a byte (mismo largo). Las carpetas son `comic/` (todas las 258).
+- **Actualizado por F-0112:** lo que sigue ya no es válido: el formato de los 30 se identificó (cabecera de 64 bytes + el mismo formato). **No identificado (ya no vigente):** los 30 `msg*.bin` de `battle/` (13), `holiday/` (11), `pope/` (3), `title/` (2) y `result/` (1) empiezan con `FJF\0` y su cabecera no encaja con el formato (p. ej. `battle/msg_story.bin` y `battle/msg_tutorial.bin` dan N = 19014). No se afirma nada sobre su estructura, compresión ni si tienen textos. Pendiente: identificar `FJF\0` (ver también F-0107 y la lista de formatos pendientes de `docs/re/INVENTORY.md`).
+- **Consecuencia:** el reempaquetado de textos (pasos 2 y 3 del pedido de español latino) solo puede cubrir los 258 `comic/` con formato conocido; los `battle/` y `holiday/` quedan fuera hasta identificar `FJF\0`.
+
+### F-0119 — «Latino»: selección, textos y `13A400` (2026-12-07)
+
+- Alta (estático): el idioma (`gp-28960`) lo escriben por `gp` solo `FUN_002b5720` y `FUN_002b5740` (arranque: voz 1, idioma 2). No se buscaron escrituras por otras direcciones.
+- Alta (pseudocódigo): `FUN_0013a400` llama `SetLanguage(0)` solo si `FUN_002b5760()` devuelve 0, y `FUN_002b5760` es `return 2`: en esta versión no cambia el idioma.
+- Alta (medido en el juego, `--language es --latino`): la pantalla muestra «Latino» arriba y preseleccionado; elegirlo muestra «Athena» y elegir «Español» muestra «Atenea» en la misma escena (fotograma 10500); la fila de inglés sigue en inglés.
+- Alta: los 23 textos latinos son iguales o hasta 12 bytes más cortos que los originales, así que se sirven encima sin cambiar la tabla del AFS (`latino.patch`).
+- La pantalla de idiomas aparece en cada arranque, así que la marca guardada en `<memory card>.latino` se vuelve a escribir al confirmar.
+- Sin comprobar acá: que cargar una partida cambie el idioma (resuelto en F-0122); los 22 textos restantes en pantalla.
+
+### F-0120 — Lote 1 de la pantalla de idiomas: 13 funciones (2026-12-07)
+
+- Alta para la equivalencia (comparador, 2000 entradas por función: 28 funciones, 0 distintas); media para los nombres (`config/symbols/language.csv`, prefijo `maybe_`).
+- `FUN_00356340` libera los campos que arma `FUN_00355c80` (+0x48 a +0x6C); `FUN_003539C0` y `FUN_00353DA0` destruyen y construyen la clase cuya tabla es 0x4CE420.
+- En el juego solo se ejecutaron `353300` y `356340`; las otras 11 pasaron solo el comparador.
+
+### F-0133 Lote de 700: 819 reemplazos automaticos; el corte forzado todavia falla en Shun (2026-12-08)
+- Hecho (confianza alta, medido): `batch_recomp.py --redo` sobre 850 candidatas deja 821 aprobadas a 20000 entradas (`D:/ss-tmp/f8b3-20k.log`); despues `001542B0` y `00100590` pasan a la cola: **819** (226 hojas, 452 corrutinas, 141 mecanicas; 678 limpias). Mas 75 a mano.
+- Puertas con las 819 (`D:/ss-tmp/gate_on.log`, `gate_menu.log`): Hyoga y Shun 450/450, ciclos y arranques de VU1 exactos, las 819 se ejecutaron; menu OK 150/150 en tres idiomas.
+- **Abierto:** con `PS2_FORCE_YIELD=1` Hyoga da 450/450 (22 ciclos de diferencia al final) y **Shun 260/450** (`gate_yield.log`). Con solo las escritas a mano Shun da 450/450. Quitar `00100590`, que sola reproducia el fallo (`bshun.log`), no cambio el resultado: hay mas de una funcion que lo provoca. `001542B0` sola cambiaba 181 ciclos del menu, con el resto del resumen del runtime identico.
+- Comparador sobre el estado final (`D:/ss-tmp/f8full4.log`): 894 funciones, 0 distintas; 48213 rondas cortadas por el tope de reentradas (en esas no se comparan registros) y 4 de 393 puntos de espera sin ejercitar.
+- `001542B0`: `D:/ss-tmp/bisect.log` (181 ciclos); lo descartado se midio con instrumentacion temporal del runtime de prueba, ya retirada, sin log guardado.
+- Las dos quedan en `EXCLUDED` de `batch_recomp.py`.
+- Rendimiento (Shun, fotogramas 5601-7000, PS2_THREADS=1; `D:/ss-tmp/perf_f8.log` y `D:/ss-captures/perf-f8/pub*/run.log`): binario con enganches a mano solamente 96,0 / 95,5 / 83,5 f/s (mediana 95,5); binario con las 819 encendidas 93,3 f/s (4 corridas, 92,9-93,6): diferencia dentro del ruido de esta PC. Mismos ciclos y VU1.
+- El mismo binario con las 819 **apagadas** da 35,1 f/s (4 corridas): los ~4000 enganches estan en retornos y cabezas de bucle del codigo traducido y cada paso consulta `override_run`. No usar ese binario como linea base ni distribuirlo.
+- Coroutinas: con este dato no se justifica un pool o arena (confianza media: no se perfilo la asignacion por separado).
+- Causa: sin explicar. Hipotesis (confianza baja): el corte forzado en bucles de espera mueve el momento en que termina una carga. Descartado para `001542B0`: eventos pendientes al cortar y `run_due_events` al volver.
+- Limites: las cortadas naturales ejercitadas dan exacto, pero no se midio la cobertura de puntos de espera automaticos; "limpio" es sin registros sueltos, no codigo entendido. El lote esta apagado por defecto y no se publica.
+
+### F-0132 Emisor de C++20 con variables locales y corrutinas (2026-12-08)
+- `tools/re/emit_clean.py`: las hojas pasan temporales y argumentos a locales; las que llaman o cortan pasan a corrutina (`co_await g.invoke` / `g.loop`) y dejan como locales temporales y s0-s8 guardados. `v0`, `v1`, `f0`, `a0`-`t3` y `f12`-`f19` siguen en la CPU en las corrutinas (interfaz de llamada). Sigue habiendo `goto`: no se reconstruyen `if`/`while`, y no hay nombres nuevos.
+- Alta (comparador, `batch_recomp.py --redo --rounds 20000`, `D:/ss-tmp/f8b2-20k.log`): 146 de las 146: 50 hojas, 73 corrutinas, 23 siguen mecanicas (19 sin un unico marco de pila, 4 con salto de cola).
+- Alta (comparador, `override_check.py --rounds 20000`, `D:/ss-tmp/f8full.log`): 75 a mano + 146 automaticas, 221 funciones, 0 distintas; 393 puntos de espera de las escritas a mano, todos ejercitados.
+- **Limites del comparador:** (1) en corrutinas y hojas compara solo lo observable, no los temporales; (2) corta a las 64 reentradas (81920 rondas cortadas en la corrida completa) y ahi compara escrituras, llamadas, pc y ciclos, no registros; (3) no dice cuantos puntos de espera de las automaticas se ejercitaron.
+- `docs/re/STRUCTS.json`: campos con significado ya documentado de dos clases; sus funciones estan escritas a mano, asi que hoy no cambia ninguna automatica.
+- Errores del comparador corregidos al pasar: la autoprueba heredaba los bytes ocultos de la ultima funcion; la guarda de F-0131 (commit `98e7cde`) hacia caer la corrida completa en `353640`.
+
+### F-0131 Saltos fuera de la funcion en los reemplazos automaticos (2026-12-08)
+- Alta (comparador, `batch_recomp.py --redo --rounds 20000`, log `D:/ss-tmp/f8b1/run.log`): 146 de 150 aprobadas; 4 quedan en `COLA_MANUAL.md` por saltar a una direccion que la traduccion no expone como entrada.
+- **Limite:** esa cifra NO prueba los saltos. El comparador aplica la misma transformacion (`override_check.external`) al lado original y su llamada falsa ignora `depth`; un destino mal resuelto sale igual en los dos lados. Los saltos solo se prueban corriendo el juego.
+- Alta (lectura de codigo): `0032CDB8` y `0032CDC8` se llaman una a la otra en bucle; `tail()` pasa `depth + 1` y `call()` corta en `kMaxDepth` (192).
+
+## F-0130 — Triaje, traza de combate y primer lote automático (2026-12-08)
+
+- Alta (medido, `tools/re/triage.py`): 10786 funciones = 3455 de biblioteca + 1408 triviales + 4922 estándar + 1001 vectoriales o de hardware (925 por `lq`/`sq` fuera de la pila, 41 por direcciones de hardware, 24 VU0, 6 MMI, 5 sistema). La clase sale solo de las instrucciones. No se agregaron firmas de biblioteca nuevas (sigue lo de F-0121/F-0128): «sin biblioteca» no demuestra que sea código propio.
+- Alta (medido, `PS2_CALL_TRACE` con todo enganchado + `tools/re/call_trace.py`, Shun contra Shiryu, cortes en 5400 y 9000 cuadros): 4289 funciones del mapa ejecutadas, 2644 después del cuadro 5400 (1220 estándar, 554 triviales, 502 de biblioteca, 368 vectoriales). Límite: cada corrida pierde menos de 2^20 entradas del final; solo se trazó Shun.
+- Alta (medido, `tools/re/batch_recomp.py --count 150`, 93 s): 133 aprobadas (75 estándar, 58 triviales), 17 sin borrador (9 salto o llamada sin soporte, 8 saltan fuera), ninguna difirió. Detalle en `COLA_MANUAL.md`.
+- Las 133 son un pasaje mecánico de la traducción (`src/overrides/overrides_auto.inc`): sin diferencias con las entradas del comparador (en ellas no se mide cobertura de ramas), NO entendidas ni C++ limpio; se cuentan aparte. El comparador las compara contra la misma traducción de la que salen: demuestra que el pasaje no cambió nada, nada más. No se usó el pseudocódigo de Ghidra.
+- Alta (medido): comparador con `--rounds 20000`: 208 funciones, 0 distintas, 393/393 puntos de espera; un cambio sembrado en una automática se detecta. Combate apagado, encendido y con `PS2_FORCE_YIELD=1`: Hyoga y Shun 450/450, ciclos 53084172376 / 53084172997, VU1 13496502 / 11169551. Encendido se activan las 133 en Shun y 132 en Hyoga. Puerta de menú OK.
+- Alta (medido): el comparador ahora compara la pila propia salvo los huecos de guardado del prólogo y la marca de la corrutina. Así apareció que a `356E40` le faltaba la escritura de `sp` en `sp+100` (corregida); una mutación en `356F10` se detecta. Reemplaza el límite anotado en F-0126.
+
+### F-0129 — Lote 3: 18 funciones de 0x315040-0x316040 en C++ limpio (2026-12-08)
+
+- Alta (medido): comparador 75 funciones, 0 distintas; con `--rounds 20000`, 393 de 393 puntos de espera ejercitados. A `315300` se le siembra un contador chico (al azar eran miles de millones de vueltas y el comparador no terminaba).
+- Media: los nombres (`config/symbols/wrappers.csv`, todos `maybe_`) salen de la forma del código y de que llaman a rutinas del rango de CRI; no se confirmó qué hace cada rutina llamada.
+- Alta (medido, `PS2_OVERRIDE_COUNT`): de las 18, en la puerta de menú y en la de combate solo se ejecutan `315100` y `315240`; las otras 16 solo pasaron el comparador.
+- Quedó fuera `3150A0` (bucle sin salida: el comparador no puede terminarlo).
+- Puerta de combate con el lote 3 puesto (anotado tras la revisión): repetida en F-0130 con este mismo código, 450/450.
+
+### F-0128 — Más libc, conversiones y doble precisión (2026-12-08)
+
+- Alta (medido, `probe_libc.py`): 48 identificadas por comportamiento. Nuevas: `atoi` 1218D0, `atol` 1218F8, `strtol` 128E30, `strtoul` 129090 (`long` es de 64 bits: reemplaza lo que F-0123 dejó genérico); `adddf3`, `subdf3`, `muldf3`, `divdf3` y conversiones de `double` de libgcc, de 32 y de 64 bits (`floatdidf` 11EB88, `fixdfdi` 11EE30; las aritméticas recortan donde la PC redondea).
+- Media (forma del código, `docs/re/libc_structure.csv`): `malloc`, `free`, `_malloc_r`, `_free_r`, `printf`, `sprintf`, `vfprintf`. No se ejecutaron.
+- Sin encontrar: `snprintf`, `memcmp`, funciones trascendentes de `double` (puede que el juego no las enlace; no comprobado).
+
+### F-0127 — Puerta del arranque y la pantalla de idiomas (2026-12-08)
+
+- Alta (medido): con corte forzado, el menú daba 3 ciclos menos y el combate 8 (Shun) y 3 (Hyoga), con capturas iguales. Aislado en el retorno `355F70` de `355C80`: la prueba desarmaba la pila con un evento ya vencido, antes de cobrar los 3 ciclos que el original cobra antes de poder cortar. `PS2_FORCE_YIELD` ya no fuerza con el presupuesto agotado; los 9 recorridos dan los ciclos exactos y la puerta de menú ahora los exige.
+
+- Alta (medido, `SS_ROOT=<rt> bash tools/run/menu-gate.sh <carpeta latino>`): tres recorridos (confirmar Latino, English, Español, navegando antes), 1500 cuadros: capturas 150/150 iguales entre reemplazos apagados, encendidos y con corte forzado.
+- Alta (medido, `PS2_OVERRIDE_COUNT`): del rango 0x35xxxx se ejecutan 353E70, 355240, 3553A0, 355780, 355C80, 356340, 356450 y 3564D0. El resto de las 57 no se ejecuta en estos recorridos; entre ellas las de columnas (354530, 354740, 354C10; estados 30-41 de 353E70, a los que no vi llegar) y 353AD0.
+- «Apagados» incluye los dos reemplazos que `--latino` enciende solo (2B5720 y 355780): para esas dos la comparación no dice nada; las cubre el comparador.
+
+### F-0126 — La pantalla de idiomas queda 41/41 en C++ limpio (2026-12-08)
+
+- Alta (comparador, `override_check.py --rounds 20000`): 57 funciones, 0 distintas; 347 puntos de espera, todos ejercitados. Sub-lote 1B: 3553A0, 355C80, 356B40, 356F10 (356880 entró con el 1A).
+- `356B40` y `356F10` siguen más allá del `Size` de `functions.csv`: el comparador usa la columna `End`.
+- Media (lectura del código): nombres en `config/symbols/language.csv`. «41 de 41» es el rango 0x353000-0x357000 del mapa, no una demostración de que todas sean de esa pantalla.
+- Límite del comparador: no compara lo escrito en la pila propia, así que las escrituras a la pila de `356B40`, `356F10` y `356CC0` no tienen respaldo (comprobado por el verifier con una mutación).
+- «Latino» no necesitó código dentro de `355C80` ni `353E70`: entra por `SetLanguage` (2B5720), por `355780` y por la lectura del disco.
+
+### F-0125 — Sub-lote 1A de la pantalla de idiomas y comparador con cobertura (2026-12-08)
+
+- Alta (comparador, `override_check.py --rounds 20000`): 353AD0, 353E70, 354530, 354740, 354C10 y 356880 (esta última del 1B) coinciden; 53 funciones, 0 distintas, 270 puntos de espera ejercitados, ninguno sin ejercitar.
+- El comparador no probaba los estados de `353E70` (la memoria al azar solo daba 0..7): con los estados sembrados aparecieron dos diferencias y dos puntos de espera sin enganchar, ya corregidos. Ahora informa los puntos de espera sin ejercitar.
+- Media (lectura del código): `353E70` es el fotograma de la pantalla (estados 0,10,20,30,31,32,40,41,100,101,1000) y entrega la fila elegida a `SetLanguage` (0x2B5720) o el valor de la tabla 0x47A330 para la columna a 0x2B5730. «Latino» no requiere código propio ahí.
+- `353E70` está partida entre dos unidades traducidas; `override_check.whole` las une.
+
+### F-0124 — 19 funciones más en C++ limpio: 4 de la pantalla de idiomas y 15 vecinas (2026-12-08)
+
+- Alta (comparador, `SS_ROOT=<rt> python tools/re/override_check.py`, 2000 entradas): 47 funciones, 0 distintas.
+- Alta (medido): puerta con `PS2_OVERRIDES=1` y además con `PS2_FORCE_YIELD=1`: Hyoga y Shun 450/450, ciclos 53084172376 / 53084172997, VU1 13496502 / 11169551. De las 19 nuevas, en esas corridas solo se ejecutan 5 (353840, 355240, 357DB0, 357DF0, 357E00); las otras 14 solo pasaron el comparador.
+- Media (lectura del código): nombres y descripciones de `config/symbols/language.csv`. Las 15 de 0x357000-0x357E00 son vecinas por dirección; no está demostrado a qué pantalla pertenecen. Cinco son reenvíos idénticos y cinco destructores idénticos.
+- `0x355240` mueve la fila elegida con `sinf`; `0x353270` calcula el brillo con `fabsf(sinf(...))` (F-0123).
+- Pendientes de la pantalla de idiomas (10 de las 41): 353AD0, 353E70, 354530, 354740, 354C10, 3553A0, 355C80, 356880, 356B40, 356F10.
+
+### F-0123 — libc y libm identificadas por comportamiento (2026-12-08)
+
+- Alta (medido, `python tools/re/probe_libc.py --write docs/re/libc_probe.csv`): de 1660 funciones de 0x100000-0x136000 y 0x315000-0x334000 ejecutadas sobre la memoria del ELF, 38 se comportan como una función de biblioteca en todos los casos probados (19 de cadenas/memoria/enteros, 19 matemáticas en float; varias son envoltorios repetidos). Quedan en `docs/re/LIBRARIES.csv` como `libc`/`libm`; todas caen en la zona que antes figuraba como Sony.
+- Las conversiones de texto a entero se separan con un número que no entra en 32 bits: `strtol_o_atoi` satura en 0x7FFFFFFF, `strtoul` en 0xFFFFFFFF; `conversion_de_texto_a_entero` no hace ninguna de las dos (podría ser de 64 bits: sin comprobar). Solo se miran los 32 bits bajos del resultado.
+- Sin identificar: `sprintf`, `memcmp`, `malloc`/`free`, las de `double`. `malloc` no se puede reconocer con esta prueba.
+
+### F-0122 — Preparación desde cero y carga de partida con «Latino» (2026-12-08)
+
+- Alta (medido): `prepare-game.sh` en una carpeta vacía (`SS_ROOT=<vacía> bash tools/run/prepare-game.sh`, 43 parches, 22 min; puerta `gate106.sh`) deja un `ps2run` que pasa la puerta con reemplazos apagados y encendidos: Hyoga y Shun 450/450, ciclos 53084172376 / 53084172997.
+- Alta (medido, copia de la memory card del usuario; `ss-run.sh ... --memcard <copia> --press 300:start 600:cross:8 1200:cross:8 1700:start:8 2100:start:8 2600:cross:8 3100:cross:8`, inglés con `560:down:6`; fotograma 3570): el juego carga la partida después de elegir idioma; tras cargarla, elegir inglés muestra subtítulos en inglés y elegir «Latino» en español, y la marca queda como se eligió. La carga no pisa el idioma. Probado con una sola partida.
+- Alta (contado): `tools/latino/build.py` sin CSV genera 16 textos (solo Atenea -> Athena); con `build/msg_sp.csv` genera 23. Ahora usa ese CSV si existe.
+
+### F-0121 — Bibliotecas de terceros: 3455 de 10786 (2026-12-07)
+
+- `python tools/re/library_census.py --write docs/re/LIBRARIES.csv`. Zonas: Sony 0x104000-0x1349F8 (108 con evidencia propia, 692 por zona) y CRI 0x2BC700-0x314D50 (242 y 2413). Confianza alta solo para las de evidencia propia; media para las de zona.
+- Control (lo imprime el mismo script): de 7279 llamadas hechas desde las dos zonas, 72 salen de ellas (a 0x100000-0x104000, a la biblioteca de C hacia 0x31E000 y a pocas más).
+- Reemplaza las cifras de F-0117, que contaban como CRI funciones del juego que nombran un `.ADX` y textos leídos desde la mitad.
+- No cubiertas: la biblioteca de C y las matemáticas (sin textos), y lo que haya antes de 0x104000.
+
+### F-0118 — Corrutinas: bucles y decimales (2026-12-07)
+
+- Confianza: media para `loop` (solo sintético), alta para los decimales en `FUN_00353270`.
+- `Guest::loop(etiqueta)` corta al final de una vuelta como el original; probado solo con un bucle sintético en el comparador (ningún bucle real en limpio todavía).
+- `Guest::invoke` pasa `Float` en f12 en adelante y devuelve f0; probado con `FUN_00353270` en el comparador y en el juego.
+- Puerta (clon de la Fase 1 con los cambios aplicados encima): apagado, encendido y forzado, Hyoga y Shun 450/450, ciclos 53084172376 / 53084172997, VU1 13496502 / 11169551; puntos de retorno reanudados: 0 / 1 / 7.
+
+### F-0116 — Pantalla de idiomas: imágenes, entrada del AFS y confirmación (2026-12-07)
+
+- Alta (medido): en esa pantalla el juego lee la entrada **8288** (`selectlanguage.tpl`; corrida con `PS2_AFS_LOG`). El `0x2061` (8289) que pide `FUN_00355c80` queda corrido en uno; 8289 en la tabla es `title_a_du.tpl`. Corrige la nota anterior que daba 8289 como cargada.
+- Alta (decodificadas con `python tools/re/tim_sheet.py --iso <iso> --entry 8288 --out <fuera del repo>`): 8288 es un FJF de 29 TIM3 de 8 bits. 0-6 bandera y nombre por idioma (240x56; la 1 es EE. UU. «English»); 7-13 título por idioma (la 8 es 136x48 «Language», las demás de 288x40 salvo la 7); 14-18 título de voces; 19-28 pares de voz francesa y japonesa.
+- Media (pseudocódigo): `FUN_00353e70`, estado 0x14: con la cruz (0x4000) calcula la fila bajo el cursor y llama `SetLanguage(fila)`; el estado pasa a 100. `FUN_002b5720` tiene otro llamador, `FUN_0013a400`, sin analizar.
+- Media: `FUN_00355780` llama a la imagen fila+7 (título del idioma bajo el cursor), no a una variante resaltada.
+- `--custom-scn` no lee ninguna bandera de idioma: reemplaza las entradas desde el arranque.
+
+### F-0117 — Censo de bibliotecas, estimación gruesa (2026-12-07)
+
+**Reemplazado por F-0121: las cifras de abajo no valen.**
+
+- `python tools/re/library_census.py --block 2000|4000|8000`: 145 de 10786 funciones referencian un texto reconocible (CRI 103, Sony 41, C 1). Extendido por bloques con 3 o más marcas: 899 / 1531 / 2852 funciones. Confianza baja: depende del tamaño de bloque y no ve bibliotecas sin textos (libc, libm).
+- Alta (`grep -ao "PsIIlib[a-z0-9 ]*" extracted/SLES_532.01`): el ejecutable contiene las marcas de versión 2800 de libcdvd, libdbc, libdma, libgraph, libipu, libkernl, libmc2, libpad y libvu0.
+
+### F-0115 — Cambio de hilo: el runtime no conserva la pila nativa; C++ limpio con corrutinas (2026-12-07)
+
+- Evidencia (alta, leído en el runtime): `kernel.cpp` `switch_to` guarda registros (`save_context`) y pone `kUnwind` en pc; cada función traducida retorna si `pc` no es su dirección de retorno; luego `dispatch` entra por ese pc. `system.cpp` `preempt` desarma igual (eventos, estado guardado, parada) y `dispatch.cpp` `call` también al pasar `kMaxDepth`.
+- El contexto de hilo guarda r0-r31, hi, lo, sa, pc, f, facc y fcr31; el contador de ciclos (`budget`) es global, no del hilo.
+- Mecanismo: la función limpia es una corrutina C++20; cada retorno se engancha (`config/overrides.txt`) y reanuda la corrutina identificada por (retorno, sp propio de la función). Prueba: `FUN_00353470`. En el juego, la tercera llamada (`FUN_00353840`) se desarma sola (medido: sin la corrección se detenía en 0x3534A8).
+- Cargar un estado: cada activación escribe una serie en `sp+4`; si no coincide, la corrutina vieja se descarta (probado solo en el comparador, no cargando un estado en el juego). El comparador no compara lo que quede en la pila propia (4 KB bajo sp), así que no cubre punteros a locales de pila pasados a un llamado.
+- Límite: un estado guardado con una llamada limpia pendiente no se puede retomar; el runtime se detiene con «reemplazo limpio sin continuacion» (camino no probado).
+- Verificado (binario del clon limpio de la Fase 1, con `custom-scn.patch` y el `overrides.cpp` nuevo aplicados encima y recompilado; no se preparó otra vez desde cero): apagado, encendido y con `PS2_FORCE_YIELD=1`, Hyoga y Shun 450/450, ciclos 53084172376 / 53084172997, VU1 13496502 / 11169551; encendido, se reanuda sin forzar en 1 punto de retorno (forzado, en los 3; el aviso sale una vez por punto). `--custom-scn` con los 23 textos: `23 entries replaced`, 9000 fotogramas, sin mirar la imagen. Comparador 14/0.
+- No identificado: si ese desarme real es un cambio de hilo, un evento (`preempt`) o `kMaxDepth`. Además se probó desarmando la pila a propósito (`PS2_FORCE_YIELD=1`) y con llamadas falsas en el comparador.
+
+### F-0114 — Funciones de la pantalla de idiomas (2026-12-07)
+
+- Evidencia: pseudocódigo de Ghidra (`C:/ss-exp/decomp_lang`) y C++ traducido; nombres y confianza en `config/symbols/language.csv`.
+- `SetLanguage` (0x2B5720), alta: idioma = u16 en 0x4EE0D0, medido con 5 corridas y volcados.
+- El resto, media: leídas en el código, sin medición propia. Que las capturas coincidan con el reemplazo no prueba el nombre.
+- Reemplazos en `src/overrides/overrides.cpp` (14), verificados el 2026-12-07: comparador `tools/re/override_check.py`, 2000 entradas por función, 0 distintas; en el juego, Shun 450/450 de a una y Shun y Hyoga 450/450 con las 14 juntas (ciclos 53084172997 / 53084172376, VU1 11169551 / 13496502). El comparador no corre en CI: necesita el código traducido (`SS_OVERRIDE_CHECK=1` en `tests/test_overrides.py`).
+- Contador: `python tools/re/progress.py`; tabla en `docs/re/PROGRESO.md`.
+
+### F-0110 · — · `--light-particles`: saltear la mitad de las partículas sueltas rinde poco; el criterio que rendía rompía la armadura (2026-12-04)
+- **Qué se pidió:** opción apagada por defecto para GPU integradas: en tandas con más de 400 primitivas translúcidas, saltear 1 de cada 2.
+- **Cómo quedó (parche `light-particles.patch`, el 40.º; `runtime/src/gs/gpu/light.hpp`):** actúa antes del raster. Candidata: forma translúcida (ABE) con `ZMSK`, o con prueba alfa que puede fallar y guarda solo color (`AFAIL RGB_ONLY`), o `ATST NEVER` con `FB_ONLY`; un sprite o dos triángulos seguidos que comparten lado; **y suelta**: ningún vértice en el mismo lugar que el de otro triángulo de la tanda. Con más de 400 formas así en una tanda, se saltea una unidad sí y otra no. El polvo medido son triángulos, no sprites.
+- **Criterios descartados:**
+  - Literal (toda forma ABE; solo en la 940MX): pilar 31,1 a 45,1 f/s, pero el menú pasó de 40,3 a 35,0. No se revisó la imagen.
+  - Translúcidas que no escriben Z: casi sin ganancia (940MX pilar 31,1 a 31,4-31,5; Intel 12,4 a 12,6). En las tandas grandes del pilar, las translúcidas que escriben Z eran el 81,1 % del área en la corrida de Hyoga y el 63,8 % en la de Tauro.
+  - Sumando `AFAIL RGB_ONLY`, sin exigir que estén sueltas: 940MX pilar 31,1 a 43,5 y Tauro 43,4 a 50,0; Intel 11,9 a 18,8 y 20,3 a 25,3. **Rechazado: la capa de reflejo de la armadura usa el mismo material que las nubes y quedaba en parches** (cuadro 5400, antes de la pelea; capturas de esas corridas en `D:/ss-captures/light109_v2`).
+- **Medido con el criterio final (confianza: alta en la puerta; media en las cifras de f/s, ver repeticiones):** i7-7500U, ventana, velocidad nativa; Intel forzada con `PS2_GPU_LOW_POWER=1` (el registro nombra la HD 620). Tramos, los dos en el mapa de Tauro (`lands/k01`): «pilar» = receta de Hyoga, cuadros 6300-6500; «Tauro 2.ª ruptura» = receta `stage-run.sh taurus`, 7900-8200. 940MX en Hyoga: dos corridas por caso; todo lo demás, una.
+
+| f/s (p90 ms) | apagado | `--light-particles` |
+|---|---|---|
+| 940MX, pilar | 31,1 (66) / 31,1 (66) | 34,4 (53) / 34,4 (53) |
+| 940MX, Tauro 2.ª ruptura | 43,4 (42) | 43,3 (41) |
+| Intel HD 620, pilar | 12,5 (204) | 14,0 (162) |
+| Intel HD 620, Tauro 2.ª ruptura | 20,4 (116) | 20,5 (117) |
+
+  Título, menú, selección y pelea sin cambios apreciables en las dos placas (el título en la 940MX osciló de 36,5 a 38,1 igual con la opción apagada y encendida). Los cuadros sueltos largos del pilar siguen (máximo 79-80 ms en la 940MX, 245 ms en la Intel).
+- **Opción apagada (confianza: alta):** puerta 450/450 Hyoga (`hyD`) y Shun (`sfX`), ciclos 53084172376 / 53084172997, VU1 13496502 / 11169551 (`gate106.sh`, sufijo `lp3b`). Encendida, las corridas dieron los mismos ciclos EE que apagada (38928391524 a 6600 cuadros; 49545227535 a 8400).
+- **Imagen con la opción encendida (confianza: media: se miraron 8 capturas, nadie la vio en movimiento):** difieren 11 de 329 capturas (Hyoga) y 19 de 209 (Tauro), todas en tramos con recorte; en la ruptura del pilar hay menos polvo, rocas y chispas (hasta 16 % de píxeles cambian más de 24/255). La armadura del cuadro 5400, que el criterio anterior rompía, quedó igual a la referencia. No es exacto.
+- **Dónde recorta:** Hyoga 181 tandas en 172 cuadros (tramos 4595-4724, 6202-6260, 6364-6410 y 6506-6510; ninguna en título, menú, selección ni en 4900-6200); Tauro 737 tandas en 625 cuadros, la mayoría en la transición previa a la pelea.
+- **Conclusión:** la ganancia es chica (pilar +11 % en la 940MX y +12 % en la Intel) y en la segunda ruptura de Tauro no hay. En la Intel HD 620 el juego sigue sin ser fluido (menús 3D y selección ~17 f/s). Posible siguiente paso (sin probar): distinguir el polvo de las mallas por otra cosa que los vértices compartidos; no se midió por qué parte del polvo los comparte.
+- **Prueba sin juego:** `ninja ps2lighttest` (`tests/light_particles.cpp`). Guiones fuera del repo: `C:/ss-exp/patchbase/light109_med.sh`, `light_ciclo3b.sh`, `light109_res.py`; salida `D:/ss-captures/light109`, `D:/ss-tmp/light_ciclo3b.out`.
+- **NO probado:** otras GPU y PC; `--mode fast` o `--res-scale` junto con la opción; el resto de los mapas y técnicas especiales; mirarlo en movimiento; el ahorro con 400 como umbral frente a otros valores.
+
+### F-0109 · — · cambiar la carpeta del runtime en el launcher no cambia `ps2run` ni la carpeta del juego si las anteriores existen (2026-12-03)
+- **Medido (confianza: alta):** con el paquete candidato y un `.ini` con `runtime_dir` en una carpeta que no existe y `ps2run` y `game_dir` de la carpeta de desarrollo, `launcher.exe <ini> --print-command` sigue usando los dos viejos. Sin `.ini`: con `SS_ROOT` apuntando a la carpeta nueva, `ps2run` y la carpeta del juego quedan dentro de ella; sin `SS_ROOT`, en esta PC toma `C:/ss-exp/ps2-native-recomp`.
+- **Causa (confianza: media, por lectura de código):** `autodetect_paths` (`launcher/src/core.cpp`) solo reemplaza rutas que no existen, también después de una preparación con éxito.
+- **Efecto (confianza: media, no probado de punta a punta):** quien siga el README («elegí otra carpeta») con una preparación anterior en disco seguiría jugando el `ps2run` viejo. Así estaba antes del arreglo. `docs/PRUEBAS-MANUALES.md` lo esquiva con `SS_ROOT`.
+- **Arreglo (2026-12-04; confianza: alta en la prueba del núcleo, sin probar a mano en la ventana):** escribir en «Carpeta del runtime» llama a `set_runtime_dir`, que deriva `ps2run` y la carpeta del juego de la carpeta nueva (con la misma carpeta no toca un `ps2run` puesto a mano); tras una preparación con éxito, `adopt_prepared_runtime` toma el `ps2run` de `build/native-saintseiya` aunque haya un `build-sse42`. Prueba: `launcher/tests/core_test.cpp`. **No cambia:** un `.ini` editado a mano con carpetas que no coinciden se respeta tal cual (el primer caso medido arriba).
+- Relacionado: F-0106
+
+### F-0108 · — · v0.6 tarea 4: los bajones de menús y destructibles en la 940MX los pone el raster de la GPU (2026-12-03)
+- **Entorno:** i7-7500U, GeForce 940MX, Direct3D 12 con DXC, ventana nativa, `build-sse42/ps2run`. Guiones fuera del repo en `C:/ss-exp/patchbase/` (`perf107.sh`, `perf107b.sh`, `stageperf107.sh`, `stagefast107.sh`), registros en `D:/ss-captures/perf107`. Cifras por tramo: `python tools/perf/frame_windows.py --range a,b --frames <registros> [--gpu <perfil>]`. Receta por mapa: `tools/run/stage-run.sh`. La lista de Stage Selection se recorrió con `C:/ss-exp/patchbase/stages107.sh`; las capturas `scan_<mapa>` son `stage_run107.sh <mapa> scan_<mapa> 9600 40` sin ventana; el mapa cargado sale de cruzar los ids de `PS2_AFS_LOG` con las rutas del AFS (como en `tools/re/audio_map.py`; el cruce se hizo con un guion suelto).
+- **CPU contra GPU (confianza: alta para estas recetas):** con `PS2_GPU_SKIP=raster` (diagnóstico, imagen mal) todos los tramos medidos van al reloj. f/s referencia (dos corridas) → sin raster: título 1800-1900 38,0 / 36,4 → 50,0; menú 2500-3200 41,4 / 40,3 → 50,0; selección 4100-4500 41,4 / 41,5 → 50,0; pilar de Tauro 6300-6500 31,1 / 31,1 → 49,9; otra ruptura en Tauro 7900-8200 43,3 → 50,0; Patriarca 6580-6880 49,3 → 50,0 (una corrida cada uno los dos últimos). Los ciclos EE de cada receta no cambian entre las variantes (38928391524, 49545227535, 42467336779).
+- **Uso de la GPU:** no se cuenta como evidencia. Las muestras de `nvidia-smi` no están alineadas con los fotogramas ni hay herramienta versionada que las lea, y en el título el uso no llega a pleno. Lo que sostiene que limita el raster es la ablación de arriba.
+- **Opciones que ya existen, una corrida cada una (confianza: media):** `PS2_GPU_BACKEND=vulkan` (pilar 29,7; menú 37,0), `PS2_TILE=16` (28,8; 37,4) y `PS2_TILE=4` (18,6; 25,8) rinden menos; `PS2_TILE_THREAD=1 PS2_GPU_SUBMIT_THREAD=1` queda igual (30,8; 41,0). Ninguna pasó por la puerta de exactitud ni se adopta.
+- **`--mode fast` (no exacto, apagado por defecto; confianza: media, una corrida por caso, solo en la 940MX):** pilar 31,1 → 39,0 f/s (cuadros de más de 40 ms: 63 → 38); otra ruptura de Tauro 43,3 → 50,0. No se miró su imagen en esta tanda.
+- **Qué pesa en la ruptura (confianza: media):** en el perfil de GPU (que alarga los cuadros: sirve para repartir, no como tiempo real) el envío de raster más caro del peor cuadro tiene 1475 primitivas y 295878 entradas primitiva x tile (72 por tile) en el pilar, 1468 / 163049 (40) en la otra ruptura de Tauro y 1306 / 162606 (40) en el Patriarca, casi todas con textura. Las entradas por tile son un promedio de piezas que tocan cada bloque (cota de cuanto pueden apilarse), **no capas medidas**. En las capturas, en esos momentos una nube de polvo translúcida tapa la pantalla. **Que ese envío sea la nube es una inferencia.**
+- **Mapas (confianza: alta para los cinco leídos):** con `PS2_AFS_LOG`, `lands/k00` Aries, `k01` Tauro, `k04` Leo, `k09` Capricornio, `k12` Salón del Patriarca; la receta «Random» de `hyoga_x.sh` carga `k01`, así que el «pilar destruido» de F-0100 es de Tauro. La lista de Stage Selection con tarjeta nueva tiene 14 opciones (12 casas, «Master of Sanctuary's Room», «Random»): **el Coliseo no aparece**.
+- **Destructibles por mapa:** NO se contaron fragmentos. `lands/kNN/kNN_obj.bin` es un `FJF` con bloques que empiezan `19 03 04 20`; cuántos son fragmentos no está probado. En la pelea automática se vio nube en Tauro y Patriarca y no en Leo ni Capricornio (9600 fotogramas, capturas cada 40): eso depende de la entrada, no dice qué mapa tiene más. Aries no se miró.
+- **Sin hacer:** ningún cambio en el runtime ni en parches, así que la puerta 450/450 no se volvió a correr (solo cambian el texto del launcher, documentos y herramientas). `tools/run/stage-run.sh` corrido desde el repositorio (Tauro, 8400 fotogramas sin ventana): 49545227535 ciclos EE y 209/209 capturas iguales en MD5 a las de la copia de trabajo `scan_taurus`; un mapa desconocido sale con código 2. **Decisión del usuario (2026-12-03):** no se toca el shader; se avisa de `--mode fast` en el launcher, `docs/OPCIONES-DE-JUEGO.md` y el README. No hay optimización exacta nueva: las de `gs.wgsl` más prometedoras (1A, 1B) fueron descartadas por el usuario (F-0059 a F-0068).
+- Relacionado: F-0059, F-0087, F-0100
+
+### F-0107 · — · escenas del modo historia: textos `msg*.bin`, guiones `comic/scn` y viñetas `CMPS` (2026-12-03)
+- **Cómo se reproduce:** `python tools/re/scene_script.py --iso <iso>` (cantidades e ids, nunca texto del juego; pruebas sintéticas en `tests/test_scene_script.py`). Todas las cifras de abajo salen de ahí salvo la comprobación de oído.
+- **Textos (confianza: alta para `comic/main/**/msg*_sp.bin`):** u16 cantidad N, N u16 con el comienzo de cada línea (en unidades de 2 bytes; la primera es N+1), líneas UTF-16LE terminadas en `0x0000 0x00FF`. 43 archivos `_sp` en 43 carpetas, 1620 líneas, las 1620 con ese terminador; 81 traen japonés dentro del archivo español. Existen variantes `_du`, `_fr`, `_it`, `_uk` y sin sufijo (japonés), que este parser no recorre.
+- **Guiones (confianza: alta para estas instrucciones; el resto sin interpretar):** `comic/scn/<guion>[_idioma].bin` empieza con `SC` y una cabecera que no se interpreta; desde ahí, instrucciones `e1 <u16 op> <u16 categoría> <args>` separadas por `ef`, final `ff`; argumentos big endian (`c1`/`c4`/`c5` entero, `c2` fracción, `c3` cadena). op `0x0F` carga textos, `0x15` (categoría 16) hace sonar una voz en un instante, `0x11` muestra la línea N, `0x25` espera, `0x00` cambia de página. 61 guiones `_sp` y 63 sin sufijo leídos, 0 ilegibles.
+- **Enlace voz-subtítulo (confianza: alta en español):** cada subtítulo va con la última voz anterior del bloque. 929 apariciones de voz, 863 con subtítulos, 862 con todos entre 0,05 s antes del comienzo y 0,3 s después del final de la voz. El criterio solo discrimina en parte: con la duración de la aparición siguiente pasan 737 de 863. La excepción es `demo31`, voz 4982, subtítulo 0,3 s antes. Las líneas de un idioma no equivalen una a una a las de otro: cada guion tiene sus índices.
+- **Comprobación de oído (confianza: media; 7 voces):** faster-whisper `small` sobre 3431, 3433, 3355, 3514, 3741, 4019 y 4982: lo oído corresponde en contenido al texto asignado. Guion y registro fuera del repo (`C:/ss-exp/patchbase/f0107_oido/`).
+- **Audios:** 903 ADX japoneses (sin carpeta `fr/`) en 42 carpetas de `comic/main`, 24 sin homónimo francés; 877 aparecen en algún guion `_sp`, 812 con subtítulo. Contando además 1 voz sin subtítulo en español cuyo índice sale del guion sin sufijo, 813 tienen texto en español; 90 no (63 suenan sin subtítulo, 26 en ningún guion `_sp`, 1 solo con japonés). De 1539 líneas `_sp` sin japonés, 71 no quedan en ningún audio (27 de `msgif08`, 23 de `msgif06`; causa sin estudiar).
+- **Narrador (confianza: alta):** de las voces `story_e06_*` con subtítulo, las de las carpetas `00` y `06` toman los textos de su carpeta; las de otras 17 carpetas (67 audios) los toman de `comic/main/msg_mangadigest_sp.bin`.
+- **`CMPS` (confianza: alta para `comic/main/00`):** firma, u32 1, u32 tamaño descomprimido en +8, datos desde +16 en LZSS (ventana 4096 en cero, posición inicial 0xFEE, bandera LSB primero, 1 = literal, copia = posición de 12 bits y largo de 4 bits + 3). Las 21 viñetas dan el tamaño declarado consumiendo toda la entrada y empiezan con `FJF`. `FJF` no está estudiado. Fuera de esa carpeta la herramienta no lo comprueba, y `cmps()` es estricta con la cola (el verifier vio entradas de otras carpetas con relleno de ceros que rechaza). Corrige lo dicho en F-0009 (CMPS y `SC` sin identificar).
+- **Para el usuario:** `C:/ss-exp/patchbase/guion_es_v2.py` (fuera del repo, lleva rutas de su carpeta) genera `D:/saint seiya/guion_es.csv`; el texto del juego no se versiona.
+- Relacionado: F-0009, F-0105, F-0106
+
+### F-0106 · — · `--custom-audio`: voces y música de reemplazo; qué lee el juego en francés y en japonés (2026-12-03)
+- **Qué lee con cada voz (confianza: alta para esta escena; el resto sin medir):** con `PS2_AFS_LOG`, el mismo guion (título → `Options > Sound` → salir → `12 Gold Palaces`, 12800 fotogramas, `C:/ss-exp/patchbase/voz_traza.sh fr|jp`) leyó 18 ADX distintos en cada corrida: 7 comunes (`bgm/voice/maintitle/eu` y música) y 11 distintos. En francés, ids 3312–3322 (`comic/main/00/fr/…`); en japonés, 3345–3355 (la misma escena sin marca de idioma). Confirma para `comic/main/00` la interpretación de F-0105 (sin marca = japonés).
+- **Posición de las entradas (confianza: alta la contigüidad; media el cuelgue y su causa):** las 8310 entradas están una detrás de otra, redondeadas a 2048 (8309/8309 contiguas). Cambiar solo la posición y el tamaño de dos entradas en la tabla, apuntando más allá del disco, dejó la carga trabada (visto una vez: 15 imágenes nuevas en 12800 refrescos; el registro de esa corrida se sobrescribió al repetirla y no se conserva). Presentar todo el AFS reempaquetado en sectores más allá del fin de la imagen, con el registro ISO 9660 del archivo cambiado, funciona. Se infiere que la biblioteca CRI calcula la posición sumando tamaños; no se leyó su código.
+- **Control (confianza: alta):** reemplazar la entrada 61 por sus propios bytes (todo reempaquetado) dio un volcado de audio idéntico byte a byte al de la corrida sin reemplazos (3900 fotogramas).
+- **Bucles (confianza: alta lo medido; el umbral y la causa, sin saber):** los 58 ADX en bucle del disco miden múltiplos de 2048 y empiezan el bucle en un byte múltiplo de 2048. Un reemplazo en bucle de 4 s sonó una sola vez (cuatro formas de cabecera); de 18 s, repitió (dos formas); un tono metido dentro de la cabecera original de la entrada 61 también repitió. El conversor escribe varias veces seguidas lo que dure menos de 20 s, y con eso un `.wav` de 4 s sonó seguido. **En contra del umbral:** el propio disco trae 16 bucles de menos de 18 s (el menor, 6,497 s, id 752); no se comprobó si el juego los repite. Las cuatro y dos formas se midieron con `.adx` armados por `C:/ss-exp/patchbase/adx_var.py` y el conversor anterior al arreglo.
+- **Cómo quedó (parche `custom-audio.patch`, el 39.º):** `--custom-audio <carpeta>` / `PS2_CUSTOM_AUDIO`; archivos `<id>.wav|.ogg|.adx`; conversión al arrancar a ADX con canales, frecuencia y bucle del original; todo en memoria; el disco no se toca. `.ogg` con `stb_vorbis` v1.25 (commit y SHA-256 fijos en `tools/audio/fetch_stb.py`). `PS2_AFS_LOG=<archivo>` anota los ids leídos. Límites: 256 MB por archivo, 20 minutos por reemplazo `.wav`/`.ogg`, 1 GB entre todos; un `.adx` propio conserva su frecuencia y su bucle. El decodificador `.ogg` se activa cuando `third_party/stb/stb_vorbis.c` está (`CONFIGURE_DEPENDS`): comprobado que agregarlo después recompila (`C:/ss-exp/patchbase/stb_recupera.sh`).
+- **Medido en el juego (confianza: alta; por análisis del volcado `PS2_DUMP_AUDIO`, nadie lo escuchó; binario final, `D:/ss-final106`):** un tono de 3150 Hz y 6 s puesto en la voz francesa 3312 (original 2,07 s) sonó los 6 s (169,75–175,75 s); uno de 5250 Hz y 4 s puesto como música 61 sonó seguido en las tres estancias en el menú (43,25–85,75, 86,75–138,5 y 139,0–164,75 s); ninguno de los dos aparece en la corrida sin la opción. Un `.ogg` de ejemplo (6,10 s) como música se repitió cada 6,1 s (correlación 0,85 en un tramo sin sonidos de menú; el volcado del binario final es idéntico al analizado). Con los dos reemplazos, la corrida de 12800 fotogramas dio las mismas cifras de `[pace]` y 13 ciclos EE de diferencia (75497485523 contra 75497485510).
+- **Prueba sin juego:** `ninja ps2audiofilestest` (`tests/audio_files.cpp`): lector de WAVE, conversor, codificador ADX contra un decodificador escrito aparte (SNR > 25 dB), cabecera de bucle, reempaquetado y registro sobre un disco inventado, y un `.ogg` de Wikimedia (`Example.ogg`, no versionado): pasa.
+- **Puerta con la opción apagada:** 450/450 MD5 Hyoga (`hyD`) y Shun (`sfX`), ciclos EE `53084172376` / `53084172997`, VU1 `13496502` / `11169551`, con el `build-sse42` final y con el `ps2run` preparado desde cero (`C:/ss-exp/patchbase/gate106.sh`).
+- **Preparación desde cero (tarea 3; confianza: alta):** paquete nuevo (81 archivos), descomprimido, `prepare-game.sh` clonando de GitHub: salió 0 en 1834 s sin pasos manuales (39 parches, `stb_vorbis.c` bajado). Con ese `ps2run`: la puerta de arriba, y el `.ogg` como música dio un volcado de audio idéntico al del binario de desarrollo. Receta y salidas: `C:/ss-exp/patchbase/final106.sh`, `D:/ss-final106`, registro `D:/ss-captures/f0106_final.log`. En la misma PC, con sus herramientas ya instaladas: **no** es una prueba en una PC limpia, y el botón de la ventana no se pulsó. `audio_map.py` se corrió desde el paquete en la preparación anterior (`D:/ss-prep106`).
+- **Carpeta de una versión anterior (confianza: alta, probado con cinco casos):** `setup-runtime.sh` la reutilizaba sin avisar y se compilaba sin los parches nuevos. Ahora anota la serie en `.ss-series` (o, sin esa marca, comprueba que el último parche esté aplicado) y termina con error y qué hacer. Probado a mano: árbol de trabajo y clon sin marca (aceptados), carpeta preparada para F-0101 (rechazada), clon con marca igual (aceptado) y distinta (rechazada). Sin prueba automática.
+- **Verifier:** rechazó la primera pasada (cifra de memoria falsa, falta de límite para archivos enormes, `.ogg` sin recuperación si fallaba la descarga, medidas hechas antes de los últimos cambios). Corregido; recorrido FR/JP, control, reemplazos, `.ogg`, puerta y preparación se repitieron con el binario final (`D:/ss-final106`; la corrida con reemplazos, aparte, como `f_reemp`, porque el primer volcado se llamó `con.wav`, nombre reservado de Windows; el guion ya usa `reemplazos.wav`). La segunda pasada del verifier aprobó. Menores que quedan: un `FILE*` sin cerrar si falta memoria al leer un reemplazo; un `.ogg` de muchos canales y frecuencia alta puede pedir varios GB antes del tope de 20 minutos; sin prueba automática el aviso de duplicados, la entrada ilegible, `setup-runtime.sh` y la recuperación de `stb`. Las pruebas de formas de bucle no se repitieron.
+- **NO probado:** estados guardados o grabaciones con la opción encendida o mezclando configuraciones; los límites de 20 minutos de `.ogg`, de 1 GB y la falta de memoria; escuchar el resultado; un doblaje real; si una escena espera a una voz más larga que la original; reemplazar voces japonesas o estéreo dentro del juego; muchos reemplazos a la vez; `.adx` propios distintos del original; marcar la casilla a mano en la ventana. Con la opción encendida no se afirma exactitud.
+- Relacionado: F-0008, F-0105
+
+### F-0105 · — · selección de voces y mapa de las entradas ADX del AFS (2026-12-03)
+- **Selección de voces (confianza: alta, visto en pantalla):** en el port, menú principal → `Options` → `Sound` → `Voice Selection`, valor inicial `French`; una pulsación a la derecha muestra `Japanese` (entrada scriptada; capturas locales en `D:/ss-captures/voces`, no versionadas). No se comprobó de oído, ni que cambien los archivos que lee el juego, ni que la elección persista al guardar.
+- **Mapa (confianza: alta para las cuentas):** `python tools/re/audio_map.py --iso <iso>` asigna a las 8310 entradas de `DATA/AFSDATA.AFS` la ruta del ejecutable con el orden coincidiendo en todas (si no, falla). Escribe `build/audio_map.csv` (no versionado). ADX: 4177, todas con cabecera reconocida. Por carpeta de idioma: `fr` 1136, `jp` 510, `eu` 333, sin marca 2198.
+- **Parejas (la misma ruta en otra carpeta):** `fr`↔sin marca 1041; `eu`↔`jp` 244; `eu`↔sin marca 89; `fr`↔`jp` 21. Sin pareja: sin marca 1068, `jp` 245, `fr` 74. (Con estos datos ninguna ruta tiene más de una pareja.)
+- **Español (confianza: media):** en las rutas del AFS las únicas carpetas de idioma de voz halladas son `fr`, `jp` y `eu`; no hay una `es`. No se escuchó el audio.
+- **Interpretación (confianza: media, sin confirmar):** donde hay `X.adx` y `fr/X.adx` (p. ej. `comic/main`, `bgm/bba`, `bgm/voice/eff`), la versión sin marca sería la japonesa; donde hay `eu/` y `jp/` (p. ej. `bgm/voice/pope`, `thousand`, `continue`), `eu` sería la que suena con francés. Falta trazar qué entradas lee el juego con cada selección.
+- **Voces contra música: NO resuelto.** La carpeta no alcanza (`bgm/` contiene voces). Canales y frecuencia (cabecera ADX): con marca o pareja, 2986 mono 48000 Hz, 106 estéreo 48000, 17 mono 44100; sin marca ni pareja, 879 mono y 188 estéreo 48000, 1 estéreo 44100. Hipótesis (baja): la música está entre las estéreo sin pareja.
+- **Opción «arrancar con voces en japonés» (evaluación):** todavía no conviene. Haría falta localizar la variable que guarda la selección y escribirla al arrancar (un override), o dejar una memory card preparada. Primero comprobar si la elección persiste al guardar; si persiste, alcanza con documentarlo.
+- **Diseño propuesto para `--custom-audio` (confianza: baja; nada implementado):** carpeta `audio/` con un archivo por ID del AFS (la columna `id` del mapa, no el nombre: hay nombres repetidos). Antes de elegir dónde engancharlo hay que medir (1) si el audio ADX se decodifica en el EE o en el IOP en este runtime y (2) si las lecturas del AFS pasan por la capa de disco del host. Opción A: sustituir en la capa de disco, sirviendo un ADX codificado a partir del `.wav`/`.ogg` y ajustando la tabla del AFS que ve el juego. Opción B: sustituir el PCM decodificado, si se puede identificar la entrada que suena. Con la opción apagada no se debe leer ni tocar nada (puerta 450/450).
 
 ### F-0104 · — · primer CI en GitHub: tres causas de fallo, corregidas (2026-12-03) (confianza: alta; medido en las ejecuciones de GitHub Actions)
 - **Compilación (MSYS2 GCC 16.2):** `launcher/src/process.h` tapaba al `<process.h>` de Windows que incluye `pthread.h` (`-I launcher/src`); renombrado a `child_process.h`, con prueba `tests/test_launcher_headers.py` (lista fija de nombres). Run 47140532027.

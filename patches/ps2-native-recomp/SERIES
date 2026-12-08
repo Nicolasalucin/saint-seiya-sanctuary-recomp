@@ -37,3 +37,8 @@ audio-hd.patch
 res-scale-fps-counter.patch
 sharp-textures-options.patch
 smooth-fps.patch
+custom-audio.patch
+light-particles.patch
+function-overrides.patch
+custom-scn.patch
+latino.patch

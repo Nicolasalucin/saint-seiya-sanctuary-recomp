@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Arma el paquete publico de Windows (carpeta + .zip) a partir de una lista cerrada de archivos, y verifica el .zip.
 
-Uso:  python tools/release/package.py --out D:/ss-release-v0.5.0 --zip D:/SaintSeiya-TheSanctuary-PC-v0.5.0-win64.zip
+Uso:  python tools/release/package.py --out D:/ss-release-v0.6.0 --zip D:/SaintSeiya-TheSanctuary-PC-v0.6.0-win64.zip
           --sdl2 <carpeta de SDL2> --llvm <carpeta de llvm-mingw> [--launcher build/launcher/ss-launcher.exe]
       python tools/release/package.py --check <paquete.zip>
 NO incluye ps2run: ese programa lleva el codigo del juego traducido y lo genera cada usuario desde su disco. Incluye el codigo fuente
@@ -29,8 +29,12 @@ FILES = [
     "config/reference.json", "config/manifest.sha256", "config/probes.txt", "config/explore_presses.txt",
     "tools/iso/extract.py", "tools/iso/iso9660.py", "tools/iso/verify.py", "tools/re/ctor_table.py",
     "tools/run/prepare-game.sh", "tools/run/setup-runtime.sh", "tools/run/ss-port.sh",
+    "tools/audio/fetch_stb.py", "tools/re/audio_map.py", "tools/re/inventory.py",
     "tools/setup/doctor.py", "tools/setup/install-deps-windows.ps1",
     "patches/ps2-native-recomp/LICENSE",
+    # modo «Latino»: la fila de la pantalla de idiomas sale de las funciones escritas a mano
+    "src/overrides/overrides.cpp", "src/overrides/overrides_auto.inc", "config/overrides.txt",
+    "tools/latino/build.py", "tools/re/msg_latino.py", "tools/re/msg_text.py", "tools/re/scene_script.py", "docs/formats/latino.md",
 ]
 # codigo fuente del launcher que va en el paquete (GPL-3.0 seccion 6: el binario viaja con su fuente)
 SOURCE = [
@@ -95,6 +99,8 @@ def check_entries(entries: dict[str, bytes], hashes: set[str], user: str, allowe
         leaf = parts[-1]
         if allowed is not None and name not in allowed:
             bad.append(f"{name}: no esta en la lista del paquete")
+        if leaf == "overrides_auto.inc" and b"//@ " in data:
+            bad.append(f"{name}: trae codigo automatico (armar desde el arbol de public_tree.py)")
         if Path(leaf).suffix.lower() in FORBIDDEN_EXT:
             bad.append(f"{name}: extension prohibida")
         if FORBIDDEN_NAME.search(leaf):
@@ -172,6 +178,8 @@ def build(a: argparse.Namespace) -> int:
         print("faltan:", ", ".join(missing), file=sys.stderr)
         return 2
     entries = {name: src.read_bytes() for name, src in copies.items()}
+    import public_tree  # noqa: E402  (nunca el codigo automatico ni sus enganches)
+    entries.update(public_tree.clean_entries())
     entries[THIRD_PARTY] = third_party_text(sdl2, llvm, ROOT / "build" / "deps" / "imgui").encode("utf-8")
     extra = [p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file() and p.relative_to(out).as_posix() not in entries] if out.exists() else []
     if extra:

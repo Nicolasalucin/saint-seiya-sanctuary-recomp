@@ -107,6 +107,30 @@ int main() {
         const auto args = play_command(h).args;
         CHECK(has(args, "--sharp-upscale") && after(args, "--dump-textures").find("/textures") != std::string::npos && after(args, "--load-textures") == after(args, "--dump-textures"));
     }
+    // audio propio: apagado por defecto; la carpeta "audio" esta junto a la memory card
+    CHECK(!has(play_command(s).args, "--custom-audio"));
+    {
+        Settings h = s;
+        h.custom_audio = true;
+        const std::string dir = after(play_command(h).args, "--custom-audio");
+        CHECK(dir.size() > 6 && dir.compare(dir.size() - 6, 6, "/audio") == 0);
+        h.memcard.clear();
+        CHECK(!has(play_command(h).args, "--custom-audio"));
+    }
+    // «Latino»: apagado por defecto; marcado sin los archivos no se pasa, y la orden que los crea usa la ISO y la carpeta junto a la card
+    CHECK(!has(play_command(s).args, "--latino"));
+    {
+        Settings h = s;
+        h.latino = true;
+        h.memcard = (std::filesystem::temp_directory_path() / "ss_latino_test" / "card.ps2").generic_string();
+        std::filesystem::remove_all(std::filesystem::u8path(latino_dir(h)));
+        CHECK(!latino_ready(h) && !has(play_command(h).args, "--latino"));
+        std::filesystem::create_directories(std::filesystem::u8path(latino_dir(h)) / "siempre");
+        std::ofstream(std::filesystem::u8path(latino_dir(h)) / "siempre" / "8288.bin") << "x";
+        CHECK(latino_ready(h) && after(play_command(h).args, "--latino") == latino_dir(h));
+        CHECK(after(latino_command(h).args, "--out") == latino_dir(h) && after(latino_command(h).args, "--iso") == after(play_command(h).args, "--disc"));
+        std::filesystem::remove_all(std::filesystem::u8path(latino_dir(h)));
+    }
     // FPS suavizados: apagados por defecto; marcado, viaja --smooth-fps junto al tope de FPS
     CHECK(!has(play_command(s).args, "--smooth-fps"));
     {
@@ -116,6 +140,16 @@ int main() {
         const auto args = play_command(h).args;
         CHECK(has(args, "--smooth-fps") && after(args, "--fps") == "60");
         CHECK(!has(args, "--smooth-blend"));
+    }
+    // particulas livianas: apagadas por defecto; marcadas, viaja --light-particles
+    CHECK(!has(play_command(s).args, "--light-particles"));
+    {
+        Settings h = s;
+        h.light_particles = true;
+        const auto args = play_command(h).args;
+        int times = 0;
+        for (const auto &a : args) times += a == "--light-particles" ? 1 : 0;
+        CHECK(times == 1);
     }
     for (int i = 1; i < kResScaleCount; ++i) {
         Settings h = s;
@@ -127,6 +161,22 @@ int main() {
         Settings h = s;
         h.res_scale = 9;  // fuera de rango: no se pasa
         CHECK(!has(play_command(h).args, "--res-scale"));
+    }
+    // elegir 60 FPS o mas marca solo "FPS suavizados"; nativo y 50 no lo tocan; destildarlo a mano se respeta
+    for (int i = 0; i < kFpsCount; ++i) {
+        Settings h = s;
+        h.smooth_fps = false;
+        set_fps(h, i);
+        CHECK(h.fps == i && h.smooth_fps == (i >= 2));
+        CHECK(has(play_command(h).args, "--smooth-fps") == (i >= 2));
+        h.smooth_fps = false;
+        CHECK(!has(play_command(h).args, "--smooth-fps"));
+    }
+    {
+        Settings h = s;
+        h.smooth_fps = false;
+        apply_profile(h, Profile{"Casa", 0, 3, 0, false, false});  // un perfil con 120 FPS tambien la marca
+        CHECK(h.fps == 3 && h.smooth_fps);
     }
     // todos los valores de FPS y de modo llegan tal cual a ps2run
     for (int i = 0; i < kFpsCount; ++i) {
@@ -213,7 +263,10 @@ int main() {
     a.audio_hd = true;
     a.sharp_upscale = true;
     a.load_textures = true;
+    a.custom_audio = true;
+    a.latino = true;
     a.smooth_fps = true;
+    a.light_particles = true;
     a.fps_counter = false;
     a.profiles = {Profile{"Torneo", 1, 2, 3, true, false, 0, false}, Profile{"Casa", 0, 6, 0, false, true, 3, true}};
     a.keys = {{"cross", "key 29, key 40"}, {"l1", "key 4"}};
@@ -224,6 +277,9 @@ int main() {
     CHECK(b.iso == a.iso && b.ps2run == a.ps2run && b.mode == 1 && b.fps == 3 && b.language == 2 && b.fullscreen && b.widescreen);
     CHECK(b.sharp_upscale && b.load_textures && !b.dump_textures && !b.fps_counter);
     CHECK(b.smooth_fps);
+    CHECK(b.light_particles);
+    CHECK(b.custom_audio);
+    CHECK(b.latino);
     CHECK(b.res_scale == 2 && b.audio_hd && b.profiles[1].res_scale == 3 && b.profiles[1].audio_hd);
     CHECK(b.bash == a.bash && b.profile == "Torneo" && b.keys == a.keys && b.padmaps == a.padmaps);
     CHECK(b.profiles.size() == 2 && b.profiles[0].name == "Torneo" && b.profiles[0].fps == 2 && b.profiles[0].fullscreen && b.profiles[1].name == "Casa" && b.profiles[1].widescreen);
@@ -236,6 +292,28 @@ int main() {
     CHECK(d.mode == 0 && d.fps == 0 && d.language == 0 && d.python == "python");
     CHECK(d.keys.empty() && d.padmaps.empty() && d.res_scale == 0 && !d.audio_hd);  // nada de lo invalido entra
     CHECK(d.profiles.size() == 1 && d.profiles[0].name == "Viejo" && d.profiles[0].res_scale == 0 && !d.profiles[0].audio_hd);  // un perfil de antes (5 campos) se lee
+    // destildar a mano con 60+ FPS se guarda y se respeta; un .ini de antes (sin smooth_choice) se corrige una vez
+    {
+        Settings off = a;
+        off.smooth_fps = false;
+        CHECK(save_settings(path, off));
+        Settings back;
+        CHECK(load_settings(path, back) && back.fps == 3 && !back.smooth_fps);
+        const auto legacy = [&](const char *text) {
+            {
+                std::ofstream f(path, std::ios::trunc);
+                f << text;
+            }
+            Settings l;
+            CHECK(load_settings(path, l));
+            return l.smooth_fps;
+        };
+        CHECK(legacy("fps=3\nsmooth_fps=0\n"));
+        CHECK(legacy("smooth_fps=0\nfps=6\n"));
+        CHECK(!legacy("fps=0\nsmooth_fps=0\n"));
+        CHECK(!legacy("fps=1\nsmooth_fps=0\n"));
+        CHECK(!legacy("fps=3\nsmooth_fps=0\nsmooth_choice=1\n"));
+    }
     Settings bad = a;
     bad.iso = "x\ny";
     CHECK(!save_settings(path, bad));
@@ -292,6 +370,28 @@ int main() {
     au2.runtime_dir = ok.runtime_dir;
     autodetect_paths(au2);
     CHECK(au2.ps2run == (dir / "rt/build/native-saintseiya/ps2run.exe").generic_string());
+    {  // F-0109: cambiar la carpeta del runtime arrastra ps2run y la carpeta del juego, aunque los anteriores existan
+        for (const char *f : {"rt/build-sse42/ps2run.exe", "rt2/build/native-saintseiya/ps2run.exe", "rt2/games/saintseiya/entries.txt"})
+            touch(dir / f);
+        const std::string rt2 = (dir / "rt2").generic_string(), built2 = (dir / "rt2/build/native-saintseiya/ps2run.exe").generic_string();
+        Settings h = ok;
+        set_runtime_dir(h, rt2);
+        CHECK(h.runtime_dir == rt2 && h.ps2run == built2 && h.game_dir == (dir / "rt2/games/saintseiya").generic_string());
+        CHECK(play_command(h).exe.find("rt2") != std::string::npos && after(play_command(h).args, "--game-dir").find("rt2") != std::string::npos);
+        h.ps2run = ok.ps2run;  // puesto a mano: con la misma carpeta se respeta
+        set_runtime_dir(h, rt2);
+        CHECK(h.ps2run == ok.ps2run);
+        // una carpeta nueva sin preparar: apunta adentro de ella (falta ps2run), no al anterior
+        const std::string rt3 = (dir / "rt3").generic_string();
+        set_runtime_dir(h, rt3);
+        CHECK(h.ps2run.rfind(rt3, 0) == 0 && h.game_dir.rfind(rt3, 0) == 0 && !check(h).can_play);
+        // despues de preparar: el recien compilado gana a un build-sse42 viejo de la misma carpeta
+        Settings p = ok;
+        touch(dir / "rt/build/native-saintseiya/ps2run.exe");
+        adopt_prepared_runtime(p);
+        CHECK(p.ps2run == (dir / "rt/build/native-saintseiya/ps2run.exe").generic_string() && p.game_dir == ok.game_dir);
+        fs::remove(dir / "rt/build-sse42/ps2run.exe");  // como estaba para lo que sigue
+    }
     // keys.ini del juego: se crea, se fusiona y aplicar dos veces no cambia nada
     Settings ks = ok;
     ks.keys = {{"cross", "key 29"}};

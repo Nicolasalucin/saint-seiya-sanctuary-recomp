@@ -29,6 +29,8 @@ step() { echo "[prepare] $(( $(date +%s) - t0 )) s - paso $1"; }
 
 step "1/4: runtime"
 bash "$here/tools/run/setup-runtime.sh"
+# decodificador Ogg Vorbis para --custom-audio (version fija, SHA-256). Si no se puede bajar, se sigue: solo faltarian los .ogg
+"$PY" -I "$here/tools/audio/fetch_stb.py" --root "$(win "$SS_ROOT")" || echo "[prepare] sin stb_vorbis: --custom-audio no podra leer .ogg (si .wav y .adx)"
 
 step "2/4: ejecutable extraido"
 elf="$here/extracted/SLES_532.01"

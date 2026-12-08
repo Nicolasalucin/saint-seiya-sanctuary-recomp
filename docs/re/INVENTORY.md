@@ -122,6 +122,6 @@ Fuente: sección `.iopmod` de cada IRX (F-0006). `CRI_ADX_Driver 9.38` coincide 
 - Cantidad y ubicación de microprogramas VU1/VU0: no medido (las búsquedas burdas hechas hasta ahora no son fiables y no se usan; se medirá con una traza en PCSX2).
 - Si hay overlays o carga de ELF en runtime: `inventory.py` no encuentra cadenas `loadexec|sifloadmodule|sifloadelf|sifexecpro|loadelf` en el ELF (0), pero eso no lo descarta. Pendiente de traza en PCSX2.
 - Mecanismo de búsqueda de archivos en el AFS por nombre.
-- Formatos FJF, CMPS, SC (`53 43 01 00`), BMC y `03 02 05 20`: no identificados. No se afirma nada sobre ellos, en particular que CMPS esté comprimido. Pendiente: `docs/formats/` con herramienta de lectura.
+- Formatos FJF, CMPS, SC (`53 43 01 00`), BMC y `03 02 05 20`: no identificados. No se afirma nada sobre ellos, en particular que CMPS esté comprimido. Pendiente: `docs/formats/` con herramienta de lectura. (2026-12-03: `CMPS` y `SC` quedaron identificados en FINDINGS F-0107.)
 - Temporizado: 50 Hz frente a lógica por frames, no determinado.
 - Imagen anterior "[60hz]": era una ISO modificada (ELF sha256 `66422b36…`, GX_JP.SFD de 87 132 160 B). Descartada; no se usa como referencia.

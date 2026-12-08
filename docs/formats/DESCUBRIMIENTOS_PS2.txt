@@ -1,0 +1,1048 @@
+===============================================================================
+ SAINT SEIYA - THE SANCTUARY (SLES-53201)
+ DESCUBRIMIENTOS PROPIOS DE INGENIERIA INVERSA SOBRE LOS DATOS DEL DISCO
+ Consolidado el 2026-12-07
+===============================================================================
+
+QUE ES ESTE ARCHIVO
+-------------------
+Todo lo que se midio y verifico en ESTE proyecto sobre los datos del disco:
+firmas magicas, offsets, estructuras binarias, formulas y mediciones hechas en
+consola. Es la capa de DATOS: contenedores, mallas, esqueletos, animacion,
+texturas, colision, audio, interfaz y tiempos.
+
+No incluye codigo de referencia ni volcados del ejecutable. Son mediciones
+hechas sobre los archivos del disco y sobre capturas del emulador.
+
+POR QUE SIRVE PARA EL ENFOQUE EN C/C++ SOBRE EL ISO
+---------------------------------------------------
+Si el plan es ir funcion por funcion en C/C++ leyendo directo del ISO, este
+documento te ahorra la mitad del trabajo: TODA la capa de carga de datos ya
+esta resuelta y contrastada. No hace falta descompilar los cargadores del
+juego para saber que lee: alcanza con escribir el lector contra el layout de
+abajo.
+
+Lo que queda realmente en el codigo, y que este documento NO resuelve, esta
+listado al final en "LO QUE SIGUE SIN RESOLVER". En una frase: la LOGICA
+(maquina de estados de combate, hitboxes, dano, ventanas de cuadros, IA) no
+esta en los datos. Los datos traen geometria, animacion, audio, texto y
+tiempos; las reglas del juego, no.
+
+COMO LEER LA CONFIANZA
+----------------------
+  VERIFICADO    contrastado en >= 2 archivos del mismo tipo, o en las 8311
+                entradas del contenedor, o comprobado con un render / una
+                captura. Se puede construir encima sin miedo.
+  MEDIA         sale de la forma de los datos o de una medicion indirecta.
+                Usable, pero conviene confirmarlo cuando toque.
+  BAJA          lectura razonada, sin medicion que la respalde.
+  SIN VERIFICAR no se comprobo. Tratar como hipotesis.
+
+Todo little-endian salvo donde se diga lo contrario (el ADX es big-endian).
+
+
+===============================================================================
+ 1. CAPA DE CONTENEDORES: COMO LLEGAR A CUALQUIER BYTE
+===============================================================================
+
+El disco guarda casi todo dentro de DATA/AFSDATA.AFS: 8311 entradas. Las
+entradas van una detras de otra, redondeadas a 2048 bytes.
+
+1.1 TABLA DE NOMBRES DEL AFS -- VERIFICADO
+    48 bytes por entrada; el nombre ocupa los primeros 32. Los nombres SE
+    REPITEN, asi que un archivo se identifica por su ID, nunca por su nombre.
+
+1.2 RESUMEN DE FIRMAS (sobre las 8311 entradas) -- VERIFICADO
+    FIRMA (4 B)        CANT.  QUE ES
+    80 00 00 24        4119   ADX (audio; cabecera big-endian)
+    "FJF\0"            1586   contenedor con tabla de offsets
+    "CMPS"             1514   LZSS; dentro hay FJF o GMI
+    53 43 01 00         368   guiones de escena "SC"
+    "TIM2"              200   textura
+    0x20050203          126   colision .glc / localizadores .gli / kNN.bin
+    0x20040319           29   malla con esqueleto (.gmi) (+126 dentro de CMPS,
+                              + miles dentro de FJF)
+    "BMC\0"              27   .cmb -- SIN IDENTIFICAR
+
+    Las firmas 0x2003xxxx..0x2006xxxx son fechas BCD, o sea versiones de
+    formato: 0x20030818, 0x20040319, 0x20040811, 0x20050203, 0x20060401.
+
+    DATO IMPORTANTE -- VERIFICADO: el ejecutable NO COMPARA estas firmas. Los
+    cargadores leen offsets sin validar la firma. O sea que si escribis tu
+    propio lector podes validarlas vos (conviene), pero no esperes encontrar
+    en el codigo la comparacion que te confirme el formato: no esta.
+
+1.3 FJF\0 -- CONTENEDOR -- VERIFICADO
+    +0x00  char[4]  "FJF\0"
+    +0x04  u16      n             numero de entradas
+    +0x06  u16      flags         0x0000 | 0x4000 | 0xC000 (vistos)
+    +0x08  u32      offset[n]     desde el inicio del FJF
+           u32      offset_fin    SOLO si flags & 0x4000 (== tamano del archivo)
+
+    - Entrada i = [offset[i], offset[i+1]). Sin el bit 0x4000 la ultima llega
+      hasta el final del archivo.
+    - Con flags = 0x4000 sigue una tabla u16 id[n] (0,1,2,... en msg*/skilllist*).
+    - SE ANIDA: una entrada puede ser otro FJF, un CMPS, un TIM, un GMI...
+    - EXCEPCION: los .jnt de escenario (2048 B, flags 0x4000) tienen offsets
+      que no caben en el propio archivo: son el indice de bloques de kNN.bin.
+
+1.4 CMPS -- LZSS -- VERIFICADO (1514 de 1514)
+    "CMPS", u32 1, u32 tamano_descomprimido, u32 0, datos desde +0x10.
+    Ventana de 4096 inicializada en cero, posicion inicial 0xFEE.
+    Byte de banderas, LSB primero:
+       1 = literal (1 byte)
+       0 = copia de 2 bytes: pos = b0 | ((b1 & 0xF0) << 4)
+                             largo = (b1 & 0x0F) + 3
+    Es un LZSS clasico y se implementa en unas 30 lineas de C.
+
+1.5 EMPAREJADO DE ARCHIVOS -- VERIFICADO
+    Los nombres se repiten; se resuelve por ID.
+    - PERSONAJE: NN.gmi -> PRIMER NN.tpl (banco alta res, ids 7122-7306:
+      TIM 512x512 + 128x128). NNs.gmi -> ULTIMO NN.tpl (banco baja res,
+      7307+: 256x256 + 128x128).
+    - ANIMACION: NN.gmi / NNs.gmi -> NN.mpl (ids 7472-7509). Mismos huesos,
+      mismo orden.
+    - ESCENARIO <st> (kNN, dNN, zNN, select_st): el u16 de textura de las
+      partes indexa DIRECTO la lista de TIM de <st>_tex.bin, sin tabla de
+      remapeo. Comprobado en 42/42 grupos.
+    - Los ids con sufijo de idioma vienen en 7 variantes consecutivas:
+      du, fr, it, jp, sp, uk, us.
+
+
+===============================================================================
+ 2. TEXTURAS: TIM2 / TIM3
+===============================================================================
+
+TIM3 tiene LA MISMA CABECERA que TIM2 (version 4, formato 0); solo cambia la
+firma. VERIFICADO.
+
+    +0x00  "TIM2"|"TIM3", u8 version, u8 formato, u16 n_imagenes, 8 B relleno
+    por imagen (cabecera de 0x30):
+    +0x00  u32 tamano_total     +0x04 u32 tamano_clut   +0x08 u32 tamano_imagen
+    +0x0C  u16 tamano_cabecera  +0x0E u16 colores_clut
+    +0x10  u8 formato  u8 mipmaps  u8 tipo_clut  u8 tipo_imagen
+    +0x14  u16 ancho   u16 alto   + GsTex0/GsTex1/GsRegs/GsTexClut
+    datos: cabecera -> pixeles (LINEALES, sin swizzle) -> CLUT
+
+    tipo_imagen: 1 = 16 bits, 2 = 24, 3 = 32, 4 = 4 bits indexado,
+                 5 = 8 bits indexado.
+    tipo_clut & 0x3F: 1 = RGBA5551, 3 = RGBA8888. Bit 0x80 = CSM2 (lineal).
+
+2.1 EL DETALLE QUE ROMPE TODO SI SE OMITE -- VERIFICADO
+    CLUT de 8 bits en CSM1 (bit 0x80 en 0): EN CADA BLOQUE DE 32 COLORES SE
+    INTERCAMBIAN LOS INDICES 8..15 CON 16..23. Sin ese intercambio los colores
+    salen mal (comprobado a ojo con 00.tpl).
+
+2.2 ALFA -- VERIFICADO
+    El alfa de PS2 va 0..0x80 y se escala x2 para llegar a 0..255.
+    En las texturas de personaje el alfa ronda 0x32: el GS las dibuja como
+    RGB, no es transparencia. O sea: NO uses el alfa de las texturas de
+    personaje como transparencia.
+    colores_clut = 0 con 8 bits (p. ej. NN_face.tpl): no tiene paleta propia;
+    el juego la sube a la pagina del GS reusando la paleta del cuerpo.
+
+2.3 QUIEN ES TRANSPARENTE LO DICE LA PARTE, NO LA TEXTURA -- VERIFICADO
+    Bit 0x4 del campo flags de la cabecera de parte GMI. Verificado en k00
+    (24 partes con 0x4, y son exactamente las que usan texturas con alfa real)
+    y en k01. La misma textura se usa de las dos formas: en k00 la textura 9 la
+    pintan una parte opaca y una mezclada.
+    Dentro de una parte con 0x4, el alfa de la textura elige el modo:
+      - recorte real (follaje, rejas, nubes) si >= 5 % de los pixeles tienen
+        alfa < 16 Y el relleno llega a opaco (p95 del alfa no-agujero >= 240)
+      - mezcla si no. Caso de la textura 5 de k00, cuyo relleno no pasa de
+        alfa 104 = 41 % de opacidad en el GS.
+
+
+===============================================================================
+ 3. MALLAS CON ESQUELETO: GMI 0x20040319
+===============================================================================
+
+Personajes: NN.gmi (dentro de CMPS) y NNs.gmi (sin comprimir, menos
+poligonos). Escenarios: kNN_far.gmi, dNN_sky.gmi, y bloques dentro de FJF.
+VERIFICADO.
+
+3.1 CABECERA
+    +0x00  u32 0x20040319    +0x04 u32 tamano del bloque
+    +0x08  u32 0x10          +0x0C u32 0
+    +0x10  u16 n_huesos      +0x12 u16 n_partes
+    +0x14  u32 off_huesos (0x20 o 0)   +0x18 u32 off_partes
+    +0x1C  u16 ?(1 o 3)      +0x1E u16 n_texturas
+
+3.2 HUESO (0x70 B, desde off_huesos) -- VERIFICADO
+    +0x00  f32[16] matriz LOCAL respecto del padre, FILA MAYOR, convencion
+                   VECTOR-FILA (v' = v . M), traslacion en la fila 3
+    +0x40  s16 padre (-1 = raiz; siempre < indice propio)
+    +0x42  u16 0x88          +0x44 u16 0x88
+    +0x46  char[34] nombre ("h_ske_root", "h_jnt_waist", ..., "h_ik_r2")
+    +0x68  u8[8] 0xDD (relleno)
+
+    Global: W[i] = L[i] . W[padre].
+    EJE Y HACIA ABAJO (cabeza y = -3.7, pies y = +9.7).
+
+3.3 PARTE (0x30 B, desde off_partes). Un offset 0 = flujo ausente -- VERIFICADO
+    +0x00  u16 tipo (siempre 2)   +0x02 u16 n_vertices
+    +0x04  u16 indice de textura
+    +0x06  u16 (= cantidad de vertices con w = 0; no se usa)
+    +0x08  u32 banderas (0 u 8; el bit 0x4 es el de transparencia, ver 2.3)
+    +0x0C  u32 off_pos      f32[4] por vertice: x, y, z, w
+    +0x10  u32 off_normal   s16[4]: nx, ny, nz (/4096), 4096
+    +0x14  u32 off_color    u8[4] RGBA (0x80 = 1.0)      -- escenarios
+    +0x18  u32 off_uv       f32[2] u, v (origen arriba-izquierda)
+    +0x1C  u32 off_huesos   u8[4]: ranura0, ranura1 (0xFF = ninguna), 0xDD, 0xDD
+    +0x20  u32 off_pesos    f32[2]: w0, w1 (suman 1)  -- solo partes de 2 huesos
+    +0x24  u8[12] paleta: ranura -> indice de hueso (0xFF = vacia)
+
+    Tamanos comprobados por diferencia de offsets entre partes consecutivas
+    (16/8/4/8/4/8 B por vertice).
+
+3.4 TOPOLOGIA: TIRAS DE VU1 -- VERIFICADO
+    El campo w de la POSICION es una bandera de disparo, no una coordenada.
+      w == 1.0 en el vertice i dispara el triangulo (i-2, i-1, i).
+    El sentido se alterna por INDICE ABSOLUTO:
+      i par    -> (i-1, i-2, i)
+      i impar  -> (i-2, i-1, i)
+    (antihorario = cara frontal)
+    Verificacion: 0 aristas compartidas en el mismo sentido en las 15 partes de
+    00.gmi; en las 5696 mallas convertidas solo el 0,28 % de las caras se opone
+    a la normal del archivo (casi todas degeneradas).
+
+3.5 ESPACIO DE LOS VERTICES -- VERIFICADO (es el punto que mas cuesta)
+    - Con UN hueso (ranura1 = 0xFF): la posicion y la normal estan en el
+      espacio LOCAL del hueso. Se montan con v . W[paleta[ranura0]].
+    - Con DOS huesos (padre e hijo): ya estan en espacio del MODELO (pose de
+      reposo) y se mezclan con w0/w1.
+    Verificado midiendo la distancia de cada vertice al origen global de su
+    hueso y con renders. Las alternativas (pesos invertidos, todo en espacio
+    local) dan errores de 6 a 35 % en el largo de las aristas; esta da
+    rigidez exacta dentro de cada hueso.
+    - Escenarios: n_huesos = 0, posiciones en espacio del MUNDO, sin normales,
+      con color.
+
+3.6 EL ESQUELETO -- VERIFICADO
+    Las 37 mallas NN.gmi comparten el mismo nucleo de 20 huesos:
+      h_ske_root, h_jnt_waist, h_jnt_lbody, h_jnt_ubody, h_jnt_head,
+      h_jnt_{l,r}{uarm,larm,hand,uleg,lleg,foot}
+      (+ h_jnt_{l,r}toe en 29 de 37)
+    Accesorios: h_jnt_hair1..13, h_jnt_{l,r}tip1..7 (dedos), h_jnt_opt1..8,
+    h_ik_*.
+
+    EL RIG NO TIENE CUELLO NI CLAVICULA. Si lo mapeas a un perfil humanoide,
+    Neck, UpperChest, LeftShoulder y RightShoulder quedan vacios a proposito
+    (18 de 22 huesos del perfil).
+
+3.7 LA CARA NO ESTA EN NN.gmi -- VERIFICADO
+    Las partes de la cabeza de NN.gmi son el CASCO y el PELO; por dentro el
+    craneo queda hueco. El rostro esta en NN_face.bin, emparejado por nombre
+    igual que el .tpl.
+      FJF (flags 0) de N entradas, cada una un GMI 0x20040319 completo con
+      n_huesos = 0, n_partes = 1, n_texturas = 1, ~285-390 triangulos.
+    - Una entrada por expresion/visema; la 0 es la neutra.
+    - ESPACIO: ejes del MODELO (X derecha, Y abajo, Z adelante; ancho +-0,8,
+      alto 1,6, hondo 1,1) con el ORIGEN EN EL HUESO h_jnt_head. Se montan
+      sumando la posicion global de ese hueso y pesandolos 100 % a el, asi
+      siguen la cabeza en todos los clips. Verificado en 00, 01 y 02.
+    - TEXTURA: el u16 de la parte es 0 y sus UV caen en 0,00..0,50, o sea el
+      CUADRANTE SUPERIOR IZQUIERDO de la textura de 512 del NN.tpl, que es la
+      cara ya a color.
+
+3.8 INDICE DE TEXTURA DE LAS PARTES DE PERSONAJE -- VERIFICADO (corregido)
+    NO indexa la lista de TIM del .tpl. El .tpl trae 2 TIM (512 del cuerpo y
+    128 que el GS usa de brillo) pero n_texturas vale 1 en 22 de los 24
+    personajes, y 2 solo en 01 y 02, que son los unicos con partes de indice 1.
+    Esas partes (cuello y mandibula, UV 0,01..0,50) son la PAGINA DE LA CARA,
+    la misma de 512. Con el TIM de 128 el cuello de 01 salia verde oscuro.
+
+
+===============================================================================
+ 4. ANIMACION Y MOVIMIENTO
+===============================================================================
+
+Es la parte mas util para lo que buscas, asi que va completa.
+
+4.1 ANM 0x20030818 -- CLIP ESQUELETAL -- VERIFICADO
+    NN.mpl = FJF (flags 0x4000) de N entradas CMPS, cada una un clip.
+    (00.mpl: 74 clips, 01: 71, 02: 75, 03: 71.)
+    SIN NOMBRES: el clip se identifica por su INDICE de entrada.
+
+    +0x00  u32 0x20030818   +0x04 u32 tamano
+    +0x08  u16 n_huesos (== GMI)   +0x0A u16 0x77FC
+    +0x0C  u32 0x14
+    tabla de huesos desde +0x10, n_huesos x 0x30, EN EL ORDEN DEL GMI:
+      +0x00  u32 0
+      +0x04  u32 ultimo cuadro (0 = hueso sin pistas)
+      +0x08  char[32] nombre
+      +0x28  u32 off_rot (0 = sin pista)
+      +0x2C  u32 off_pos (0 = sin pista)
+    pista (0x10 B):
+      u32 duracion, u16 n_claves, u16 0xAAAA, u32 off_tiempos, u32 off_valores
+      tiempos: u16[n] cuadros, estrictamente crecientes, de 0 a la duracion
+      valores: f32[4][n]  rotacion = cuaternion unitario (x, y, z, w)
+                          posicion = (x, y, z, 1)
+
+4.2 COMO SE APLICA -- VERIFICADO
+    Matriz local = la del hueso GMI con su 3x3 reemplazado por R(q) TRANSPUESTA
+    (convencion vector-fila) y, si hay pista de posicion, la fila 3 reemplazada.
+    En convencion vector-columna eso es directamente rotation = q,
+    translation = pos.
+
+    - Rotacion en los 34 huesos de h_jnt_waist a las puntas de los dedos.
+    - Sin pistas: h_ske_root, h_jnt_hair1..7, h_ik_* (conservan la pose de
+      reposo).
+    - Posicion SOLO en h_jnt_waist (en attack.bin tambien 2 claves en h_ik_*).
+
+4.3 LA RAIZ SI VIAJA -- VERIFICADO (es una trampa clasica)
+    h_jnt_waist es el unico hueso con pista de traslacion, y esa pista se
+    desplaza EN HORIZONTAL: en 00.mpl, 52 de 74 clips la mueven (el ciclo de
+    paso recorre 20 unidades = 2,14 m a escala 0,106949).
+    Si ademas movés el personaje por codigo, el modelo se sale de su capsula y
+    salta al reiniciar el ciclo. Las dos opciones son: dejar la cadera quieta
+    en X/Z (conservando el valor del primer cuadro) y mantener Y (que son
+    saltos y caidas), o usar el desplazamiento del clip como root motion real.
+
+4.4 ORIENTACION Y SIGNOS -- VERIFICADO
+    - Con la raiz rotada 180 grados en X, los dedos de los pies quedan en
+      Z = -1,045 respecto del tobillo y el ciclo de paso avanza hacia -Z: el
+      modelo mira a -Z.
+    - La escala nunca es negativa.
+    - SIGNO DE LOS CUATERNIONES: conviene forzar el mismo hemisferio entre
+      claves consecutivas (dot >= 0) para que la interpolacion tome el camino
+      corto. Medido sobre un clip exportado: 0 de 56 700 pares consecutivos
+      con dot < 0 despues de normalizar. Los 74 clips animan exactamente el
+      mismo juego de 34 huesos, asi que cambiar de clip no deja rotaciones
+      residuales.
+
+4.5 SUELO Y POSE DE REPOSO -- VERIFICADO
+    Suelo del clip en y ~ 0 (coordenadas PS2); pies a y ~ -0.9; h_ik_* en y = 0.
+    La pose de reposo del GMI (en T, cintura en el origen) NO esta apoyada en
+    el suelo.
+
+4.6 FPS -- CONFIANZA MEDIA
+    EL FPS NO FIGURA EN EL ARCHIVO. Se asume 30 (pasos de 24-26 cuadros, idle
+    de 59-60). Ojo: la linea de tiempo de eventos (seccion 5) SI trae fps y
+    dice 60. No son el mismo reloj.
+
+4.7 EL BANCO DE CLIPS ES COMPARTIDO -- VERIFICADO
+    Los slots 1..53 duran EXACTAMENTE lo mismo en 00.mpl y 01.mpl (solo el
+    slot 0, el idle, cambia de duracion por personaje). O sea que el indice de
+    slot significa lo mismo en todos los personajes.
+    DEL 54 EN ADELANTE los clips ya no coinciden: son las tecnicas propias de
+    cada personaje.
+
+4.8 TABLA DE SLOTS MEDIDA (el mapa de movimiento)
+    Medido por duracion, recorrido de la cadera, rotacion total, cierre del
+    ciclo y -- para los golpes -- altura de cadera, inclinacion del torso y
+    extension/velocidad de manos y pies. Cuadros a 30 fps.
+
+    SLOT  CUA  PAPEL          CONF.  POR QUE
+    0     59*  idle           alta   el estatico mas largo que cierra el ciclo;
+                                     el unico cuya duracion cambia por
+                                     personaje (59 en 00, 34 en 01)
+    1     24   walk           media  avance sostenido de cadera (20 u de 23)
+    2     26   paso atras     media  -15,1 en Z, lento
+    3/4   22   sidestep       media  par espejado, mismo recorrido
+    5     16   dash_forward   media  15,7 u de avance neto: el mayor avance por
+                                     cuadro de los cortos
+    7     19   hit_light      baja   no cierra el ciclo (0,44), casi no avanza
+    8     24   dash_back      media  -20,1 en Z
+    9     ~22  dash izq.      media  -23,9 en X
+    10    ~22  dash der.      media  +23,0 en X
+    11    20   kick_1         media  el pie se adelanta 6,19 a 2,31 de
+                                     velocidad punta y sube 3,91; cadera a
+                                     9,37 (la mas alta del banco)
+    12    29   guard          media  pose estatica larga (rotacion total 1,0)
+    13    14   guard_hit      baja   pose corta del mismo grupo estatico
+    14    28   win            baja   pose sostenida, cadera a -9,97 (la mas
+                                     erguida de todo el banco)
+    15    49   charge         baja   49 cuadros en el sitio con mucha rotacion
+    17    39   run            media  mayor recorrido de cadera por cuadro de
+                                     todo el banco (42 u en 39 cuadros)
+    20    29   hit_heavy      media  la cadera sale despedida 21,7 hacia atras;
+                                     inclinacion maxima 164 grados (va por el
+                                     aire). El que mas retrocede del banco
+    21    24   talk_1         baja   gesto en el sitio, vuelve a la pose
+    22    31   intro          baja   presentacion sin desplazarse
+    23    29   punch_3        media  el golpe de brazo de mayor ALCANCE: la
+                                     mano se adelanta 2,65; de pie (cadera
+                                     8,36, inclinacion media 25,8)
+    24    24   punch_2        media  golpe rapido (velocidad punta 2,79) que se
+                                     RECOGE: la mano no queda adelantada
+    38    22   getup          media  la cadera sube 8,24 del suelo a de pie
+    40    31   kick_2         media  la patada mas larga: el pie se adelanta
+                                     2,94 a 2,70 de velocidad punta
+    41    26   talk_2         baja   gesto en el sitio
+    42    26   talk_3         baja   gesto en el sitio, cierre exacto (0,000)
+    48    25   knockdown      media  unica caida completa: de pie (y = -9,03) al
+                                     suelo (y = -0,83), rotacion 95,4
+    52    34   lose           baja   cadera a -5,04, a mitad de camino entre de
+                                     pie (-7,4) y el suelo (-0,8): de rodillas
+    53    19   punch_1        media  el mas rapido y erguido: velocidad punta de
+                                     mano 4,26 en 00 y 3,95 en 01, inclinacion
+                                     media 14,7, cadera inmovil. Unico corto
+                                     que empieza y termina pegado al idle, asi
+                                     que encadena sin salto
+
+    * el 0 es el unico que cambia de duracion entre personajes.
+
+4.9 LOS GOLPES BASICOS **NO** SON LOS SLOTS 25-29 -- VERIFICADO (correccion)
+    La lectura intuitiva (cinco seguidos con avance monotono = cadena de
+    combinacion) no resiste la medicion de pose: en esos cinco la inclinacion
+    media del torso va de 52 a 111 grados (el idle esta en 36 y un cuerpo
+    horizontal pasa de 85), la cadera baja hasta 2,32 en el 26 y el 28 (de pie
+    ronda 7-9,5) y la mano casi no se extiende (velocidad punta <= 1,5).
+    SON ATAQUES ACROBATICOS; el 25 es una plancha horizontal.
+    Los golpes de pie del banco compartido son 53/24/23 (brazo) y 11/40 (pierna).
+
+4.10 CADENAS DE CAIDA ENCADENADAS POR POSE -- VERIFICADO
+    Dos cadenas completas, con distancias de pose <= 0,03 entre el fin de una y
+    el inicio de la siguiente:
+      48 (de pie -> suelo, 25 cua) -> 36 (sostener tendido, 29) -> 38 (levantarse, 22)
+      31 -> 35 / 51 -> 37   (la hermana, con la otra pose de suelo)
+    Son las dos poses de suelo del banco.
+
+4.11 POSES SOSTENIDAS ESTATICAS -- VERIFICADO
+    14 (28 cua, cadera -9,97: la mas erguida), 52 (34, cadera -5,04: de
+    rodillas), 35/36/51 (tendido), 12/13 (guardia).
+    Referencia de altura de cadera (h_jnt_waist, Y de PS2; menos negativo = mas
+    abajo): de pie ~ -7,4; tendido ~ -0,9.
+
+4.12 SLOTS SIN PAPEL ASIGNADO, dentro del banco comun 0..53
+    6/16/19/45 (muy cortos), 18/35/36/49/51 (poses sostenidas),
+    25-29 (acrobaticos, ver 4.9), 30-34/37/39/43/44/46/47/50 (acciones varias y
+    la cadena de caida hermana).
+
+4.13 OTROS BANCOS DE ANIMACION -- VERIFICADO
+    ids 7510-8162 en grupos (el k-esimo grupo = k-esimo NN.gmi):
+      attack.bin      6 clips largos de 74-371 cuadros + 2 FJF de texto UTF-16
+      receiveNN.bin   4-6 clips de reaccion
+      las variantes ...n usan el esqueleto alternativo (3N.gmi)
+      el 00.bin de cada grupo es un paquete de escena (GXL/TIM3/GMI/MMD +
+      animaciones de objetos)
+    ids 6753-6781 NN.bin: 1 clip cada uno.
+    MMD\0 va con las animaciones de utileria, no con los esqueletos.
+
+
+===============================================================================
+ 5. LINEA DE TIEMPO DE EVENTOS: 0x20040811  (lo mas cerca del combate)
+===============================================================================
+
+VERIFICADO el layout (3664 bloques, 0 violaciones; tiempos no decrecientes y
+<= duracion).
+
+    +0x04  u32 0x20 (offset de datos)
+    +0x08  u32 N
+    +0x0C  u32 0
+    +0x10  f32 60.0        <-- FPS, y esta EN EL ARCHIVO (dato firme)
+    +0x14  f32 duracion en cuadros
+    +0x18  0    +0x1C 0
+    +0x20  N x (u32 id_evento 0..5, f32 cuadro)
+    tamano = 0x20 + 16 * ceil(N / 2)
+
+    btlNN.bin = FJF de ~39 entradas (una por animacion, probablemente).
+
+5.1 LO QUE SE PUDO MEDIR -- y lo que NO
+    En btl00.bin (39 entradas) lo unico regular es:
+      - el id 5 cae SIEMPRE en (duracion - 1)  -> fin de animacion
+      - el 0 y el 1 caen en los 3 ultimos cuadros
+      - los ids 1..4 tambien aparecen en medio
+    CON ESO NO SE PUEDE DEDUCIR startup / active / recovery.
+    El SIGNIFICADO de los ids 0..5 (golpe, sonido, efecto) queda SIN IDENTIFICAR.
+    Lo que SI es dato firme es la DURACION, porque fps = 60 esta en el archivo.
+
+    => Aca es donde el enfoque de leer el CODIGO rinde de verdad: las ventanas
+       de cuadros reales de cada ataque y el significado de los ids no estan en
+       los datos. Hay que encontrar el consumidor de esta tabla.
+
+
+===============================================================================
+ 6. TEXTO: msg, skilllist y guiones
+===============================================================================
+
+6.1 BLOQUE msg -- VERIFICADO
+    u16 N           cantidad de lineas
+    u16 off[N]      comienzo de cada linea, EN UNIDADES DE 2 BYTES
+                    (off[0] == N + 1)
+    lineas          un u16 por caracter + terminador 0x0000 0x00FF
+
+    Un u16 por caracter: Latin-1 en los idiomas europeos (0xD3 = O acentuada,
+    0xF3 = o acentuada, 0xBA = masculina), UTF-16 en japones.
+
+6.2 SECUENCIAS DE CONTROL dentro de una linea -- VERIFICADO el formato
+    0x0000, cmd, 0x0001, arg
+      cmd 0x00C8  glifo de boton; arg = codigo de boton:
+                  0x0D y 0x0E (los dos golpes debiles: las COMBINATION A/B/C
+                  solo mezclan esos dos), 0x0F (boton de tecnica), 0x11 (el que
+                  se combina con 0x0F y con los golpes).
+                  El mapeo a puno / patada / especial / guardia tiene CONFIANZA
+                  MEDIA: sale de como se combinan, no del codigo.
+      cmd 0x0016  color on/off (arg 1/0): envuelve el icono del indicador "GE"
+                  de los supers.
+    La flecha de direccion va como caracter literal U+2192.
+
+6.3 skilllistNN.bin -- LISTA DE TECNICAS -- VERIFICADO
+    ids 3..26 del AFS, personajes 00..23.
+    FJF (flags 0x4000) de 7 entradas = 7 IDIOMAS, en este orden:
+      jp, en, en, it, de, fr, es      (la 1 y la 2 son iguales)
+    Cada entrada es un bloque msg con la misma cantidad de lineas:
+      linea 0        en blanco (dos espacios de ancho completo)
+      linea 1 + 2i   NOMBRE de la tecnica i
+      linea 2 + 2i   NOTACION DE ENTRADA (glifos de boton + texto de condicion)
+
+    8 a 10 tecnicas por personaje, SIEMPRE EN EL MISMO ORDEN:
+      COMBINATION A (5x 0x0D), B (2x 0x0D + 3x 0x0E), C (5x 0x0E),
+      la tecnica de 0x0F, la misma "mientras corres", flecha + 0x0F,
+      0x11 + 0x0F, el lanzamiento (0x11 + 0x0D/0x0E) y 1-3 supers
+      ("Suelta 0x0F tras el 1er/2do/3er indicador GE", con el nombre en color).
+
+    NO HAY indices de clip, ventanas de cuadros, dano, knockback ni consumo de
+    energia numerico: es la pantalla de AYUDA DE COMANDOS.
+    Lo aprovechable: los nombres, las cadenas de botones (de ahi salen los
+    cancels) y los indicadores GE (de ahi sale el costo de energia).
+    Verificado en los 24 personajes, 7 idiomas, nombres completos en todos.
+
+6.4 TEXTOS DE ESCENA -- VERIFICADO
+    Una linea de msg*.bin es un RENGLON de la caja de texto, no un parlamento.
+    QUIEN HABLA NO ESTA EN LOS DATOS (ni en el .bin ni en el guion).
+    Un archivo puede cubrir varias escenas (msg_mangadigest_sp cubre 17).
+
+
+===============================================================================
+ 7. ESCENARIOS: 0x20050203
+===============================================================================
+
+Envoltorio comun: u32 0x20050203, u32 tamano, u32 0x10, u32 0.
+El par u16 n, u16 0x00AA marca un registro de lista.
+Se distinguen por contenido. VERIFICADO.
+
+7.1 .glc -- COLISION (triangulos en espacio del mundo, Y abajo)
+    +0x10  f32 tamano_celda  +0x14 f32 origen_x  +0x18 f32 origen_z
+           (k00: 64, -192, -384)
+    +0x1C  u16 W   +0x1E u16 H
+    +0x20  u32 off_tabla (0x28)   +0x24 u32 off_fin (-> u32 0xCDEF0001)
+    tabla: W*H*2 u32; slot = (fila*W + col)*2 + lista
+           lista 0 = suelos/rampas, lista 1 = paredes
+           0, o offset a registro {u16 n, u16 0xAA, u32 off_triangulos}
+    triangulo (0x60 B):
+      3 x f32[4] (x, y, z, 1)
+      +0x30 f32[4] normal
+      +0x40 u16 superficie (0..5)   +0x42 u16 banderas (0..3)
+      +0x44 u16 enlace (0xFFFF)     resto relleno
+
+    - Un triangulo aparece en VARIAS celdas: la rejilla es solo aceleracion.
+      Hay que quedarse con los unicos.
+    - El sentido (v1-v0) x (v2-v0) coincide con la normal guardada en el 100 %
+      (k00, k01, z16).
+    - 5 a 25 % de los triangulos son degenerados (area ~ 0): descartables.
+      d72/d73/d74 tienen colision vacia (8 triangulos cero).
+    - Semantica de +0x40..+0x44: CONFIANZA BAJA.
+
+7.2 .gli -- LOCALIZADORES (no es colision) -- VERIFICADO
+    +0x10  f32 celda (256), origen x, z
+    +0x1C  u16 W  +0x1E u16 H  +0x20 u16 ?(25)
+    +0x22  u16 n[5] (grupos A..E)   +0x2C u32 off[5]
+    +0x44  tabla de celdas W*H x (u16, u16)
+    A..D: entradas de 0x70 B:
+          f32[16] matriz (posicion en fila 3, escala en la diagonal)
+          +0x40 char[32] nombre
+          +0x60 u16 enlace (A: siguiente de la cadena; C: id de efecto)
+    E:    luces de 0x20 B: f32[4] posicion + colores u8
+    k00: A = hasira1, tubo1, clash1_shadow...; B = taki, kemuri, rainbow;
+         C = lensflare...
+
+7.3 kNN.bin -- GEOMETRIA CERCANA -- VERIFICADO
+    Bloques alineados a 0x800. Cada bloque = cabecera 0x20050203 de 0x60 B +
+    un GMI (n_huesos = 0, espacio del mundo) en +0x60. Identico en 549 bloques
+    de 33 escenarios.
+
+    LA CABECERA DE 0x60 B ES DESCARTABLE -- VERIFICADO: no trae matriz,
+    traslacion, caja englobante, LOD ni banderas. Es un envoltorio de
+    transferencia DMA, identico en estructura en los 36 bloques de k00 y los 35
+    de k01.
+      +0x00 magic 0x20050203
+      +0x04 tamano del GMI + 0x60   (lo unico variable)
+      +0x08 = 0x10, +0x0C = 0, +0x10 = 0x24, +0x14 = 0x44, +0x18 = 0x60
+      +0x24 y +0x44 = 0x00AA0000; resto relleno 0xDDDDDDDD o 0
+    LOS VERTICES DEL GMI YA VIENEN EN COORDENADAS DE MUNDO: no hay
+    transformacion pendiente que aplicar.
+
+7.4 .jnt -- VERIFICADO
+    FJF (flags 0x4000) cuyos offsets son los INICIOS DE BLOQUE de kNN.bin del
+    mismo escenario (el ultimo == tamano de kNN.bin). No indexa .glc ni .gli.
+    d40.jnt no tiene d40.bin. Se lee en crudo (los offsets no caben en el
+    propio archivo).
+
+7.5 CIELOS -- VERIFICADO
+    37 domos <st>_sky.gmi, con texturas de <st>_tex.bin. El domo esta en
+    coordenadas del mundo (k00: +-10800 x 8600 unidades; d40 y z16 ~ +-2000),
+    asi que para usarlo como cielo hay que centrarlo en la camara.
+    Cupula de k00: cubre los 360 grados de azimut pero solo de -8,2 a +89,1 de
+    elevacion, y va de 759 a 1178 m del centro a escala 0,106949 (con un plano
+    lejano de camara a 1000 m se recorta el 57 % de sus vertices).
+    Color de su textura: cenit (0,31 0,53 0,80), horizonte (0,63 0,91 0,99).
+
+7.6 EL DECORADO ESTA PINTADO SIN LUZ -- VERIFICADO
+    Los .gmi de escenario NO TRAEN NORMALES y su iluminacion esta horneada en
+    COLOR_0. Con una luz direccional encima, toda cara que no mire al sol queda
+    a oscuras. En k00 el caso visible es un plano a 93 m cuya normal apunta
+    recto hacia abajo (Y = -1,00): sale negro contra el cielo. Lo mismo le pasa
+    a 6 planos de techo a Y = 130 dentro de block_06/07/12/13/16/17.
+
+7.7 COLOR_0 DE ESCENARIO -- VERIFICADO
+    Trae la luz horneada y NUNCA LLEGA A BLANCO: rango crudo 9..73 sobre 128
+    (0x80 = 1,0 en el GS; alfa constante 127), con el mismo maximo 73 en k00 y
+    k01. Son 0,07..0,57 de brillo, con 31 % de los vertices bajo 0,25.
+    Multiplicado por una luz direccional, el piso sale negro. Conviene
+    reescalar tomando 73 como blanco.
+
+7.8 UV DE ESCENARIO -- VERIFICADO
+    Salen de 0..1 (-20..20): el sampler va en REPEAT.
+
+7.9 MEDICIONES DEL RECINTO DE k00 (utiles si reusas el escenario)
+    - El marmol del recinto llega a X +-128 (medido sobre los bloques 12/13/
+      16/17 de kNN.bin) y el .glc trae repisas horizontales hasta X 132,3 y
+      Z +-142,3: un luchador parado ahi queda flotando fuera del ring.
+      Recortando los triangulos cuyo centro cae fuera de X +-128, Z -132..128
+      se quitan 121 de 1034.
+    - PROPS DENTRO DEL ANILLO: el escenario trae follaje plantado dentro del
+      ring, no es un error de colocacion. Medido en una rejilla de 2 unidades
+      sobre X +-80 / Z +-90: 853 de 7340 celdas pisables tenian vegetacion
+      encima, con follaje a 0,40 m del punto de aparicion y el centro del ring
+      ocupado. El mayor circulo limpio era de 4,49 m y descentrado en (-38, 48).
+      Quitando 5 partes de recorte (bloques 08, 11, 15, 20 y 31; 131
+      triangulos) el mayor circulo limpio pasa a 8,56 m centrado en (0, 4).
+    - El piso visible cubre el 100 % de la huella de colision: dentro del
+      anillo no hay huecos.
+    - POR DEBAJO NO HAY NADA: las paredes cierran los cantos del piso hacia
+      abajo (40 unidades = 4,28 m) pero desde el borde del ring, con la camara
+      algo alta, la visual pasa por fuera y se ve el vacio. Hace falta un plano
+      horizontal al nivel del fondo de la falda que abarque la huella del
+      recinto cercano (en k00, X -428..532 y Z -506..894) mas ~120 unidades de
+      margen: con la huella de las paredes sola no alcanza, el rayo se escapa
+      por el canto a ~40 m.
+
+7.10 ESCALA -- la que usa este proyecto: 0,106949 (20 unidades PS2 = 2,14 m).
+
+
+===============================================================================
+ 8. AUDIO
+===============================================================================
+
+8.1 ADX -- 4119 entradas, firma 80 00 00 24 -- VERIFICADO
+    CABECERA BIG-ENDIAN (es la unica cosa big-endian del disco). Verificada
+    leyendo las 4177 cabeceras del contenedor.
+    +0x00  u16  0x8000      magia
+    +0x02  u16  offset a los datos
+    +0x04  u8   codificacion (3 en este disco)
+    +0x05  u8   tamano de bloque (18)
+    +0x06  u8   bits por muestra (4)
+    +0x07  u8   canales
+    +0x08  u32  frecuencia de muestreo
+    +0x0C  u32  total de muestras  -> duracion = muestras / frecuencia
+
+    NO HACE FALTA ESCRIBIR EL DECODIFICADOR: ffmpeg trae adpcm_adx
+    ("SEGA CRI ADX ADPCM") de fabrica.
+
+8.2 QUE PISTA ES CADA UNA -- VERIFICADO las cuentas
+    Por nombre hay dos familias de musica, y NINGUNA se llama "menu" ni "title":
+      b01.adx .. b106.adx (+ b14holiday.adx)   ids 61-105    45 pistas
+      bgm_00.adx .. bgm_106.adx                ids 208-314   107 pistas
+    Por duracion: 46 pasan de 60 s (todas de esas dos series) y 2095 no llegan
+    a 5 s (voces y efectos). Las mas largas son bgm_74 (id 289, 103,66 s) y
+    bgm_57 (id 272, 103,29 s), estereo a 48 kHz.
+
+    MUSICA DEL MENU PRINCIPAL: id 61 (b01.adx) -- 26,45 s, estereo, 48 kHz,
+    1 269 793 muestras; es un bucle corto.
+    LA DE LA PANTALLA DE TITULO QUEDA SIN VERIFICAR: no hay en el disco
+    ninguna tabla que diga cual es, y elegir un id por su posicion en la lista
+    seria adivinar. Las entradas de bgm/voice/maintitle/eu quedan descartadas
+    porque son VOCES en japones/frances, no musica.
+
+8.3 BUCLES -- CONFIANZA MEDIA
+    Los 58 ADX en bucle del disco miden multiplos de 2048 y empiezan el bucle
+    en un byte multiplo de 2048. El disco trae 16 bucles de menos de 18 s (el
+    menor, 6,497 s, id 752); no se comprobo si el juego los repite.
+
+8.4 SEDS / SWDM -- BANCOS DE EFECTOS -- VERIFICADO
+    SE_SYSTEM_MENU.BIN   (id 8213, copia en 8263)
+    SE_SYSTEM_COMMON.BIN (id 8212, copia en 8262)
+    SE_SYSTEM_BATTLE.BIN (id 8211)
+    Son contenedores FJF con DOS entradas:
+      0  "seds"  la secuencia / los programas  -- SIN DESCIFRAR
+      1  "swdm"  el banco de ondas             -- descodificado
+
+    Cabecera de swdm (little-endian, verificada contra 8211/8212/8213):
+    +0x00  char[4]   "swdm"
+    +0x20  char[16]  nombre del banco, ascii ("se_system_menu")
+    +0x38  u32       cuantas muestras trae  (34 en 8213, 9 en 8212)
+    +0x48  u32       tamano del bloque de datos
+    +0x4C  u32       offset del bloque de datos, dentro de la entrada
+    +0x60  registros de 32 bytes, uno por muestra:
+             +0x00  u32       offset de la muestra DENTRO del bloque de datos
+             +0x04  u32       16 -- el tamano de bloque del ADPCM
+             +0x08  u8        volumen (0x7F en todas)
+             +0x0D  u8        paneo (0x80 = centro)
+             +0x10  char[16]  nombre del archivo original, Shift-JIS (cp932),
+                              truncado
+
+    Las muestras son ADPCM DEL SPU DE SONY: bloques de 16 bytes, byte 0 =
+    desplazamiento y predictor, byte 1 = banderas de bucle (7 = fin), 14 bytes
+    de nibbles, filtro de segundo orden con los cuatro coeficientes de siempre.
+
+8.5 FRECUENCIA DE MUESTREO: 48000 Hz, MEDIDA -- VERIFICADO
+    Los registros NO traen la frecuencia. Sale del banco hermano 8212, que no
+    son efectos sino los OSCILADORES DE SINTESIS, y el estudio les puso la
+    frecuencia en el nombre. Descodificandolos y midiendo el periodo por cruces
+    por cero:
+      sine858, sq858, tri857          -> 56 muestras   858 x 56 = 48 048
+      sine1716, sq1716, tri1714, ...  -> 28 muestras  1714 x 28 = 47 992
+    O sea 48 000 Hz en los dos casos (el resto es el redondeo del nombre).
+    Coincide con la frecuencia de los ADX de musica.
+
+8.6 QUE EFECTO ES CUAL (banco 8213) -- por el NOMBRE INTERNO del estudio
+    Los nombres estan en japones dentro del registro de cada muestra.
+    Identificado POR NOMBRE, no por experimento:
+      #1   "main decision 2"        1,069 s   confirmar
+      #9   "character select 5"     0,243 s   mover cursor
+      #29  "box opening"                      apertura de caja (sin cablear)
+      #30  "stage select"           0,164 s   cambio de caja/fase
+      #33  "START 4eq"              0,900 s   START
+    EL BANCO NO TRAE NINGUNA MUESTRA DE CANCELAR/VOLVER: ninguno de los 34
+    nombres lo dice. El 8212 son osciladores; el 8211 es el de batalla.
+
+
+===============================================================================
+ 9. INTERFAZ: TEXTURAS, GEOMETRIA Y LA ANIMACION 2D
+===============================================================================
+
+9.1 DONDE ESTA CADA PIEZA (por id del AFS) -- VERIFICADO
+    ID          NOMBRE INTERNO        QUE TRAE
+    2416        charselparts_us       retratos 64x64 (img. 82-105), emblemas
+                                      1P/2P/COM, rotulos de modo
+    6542        popetex_us            retratos ovalados 96x112 (img. 16-39),
+                                      12 glifos zodiacales, marco STATUS
+    6449-6474   charstandNNa.tm2      retratos de cuerpo entero (240x408 a
+                                      512x448)
+    2418        lcg.bin               siluetas de color (pares 0-46)
+    2419        map.bin               15 miniaturas de escenario 376x190 + marco
+    6059        gauge.bin             marcos dorados de barra, rellenos,
+                                      digitos, emblema del reloj 208x112
+    2408/8286   bgparts_us/option.tpl placas de piedra y marcos de menu
+    6057        font.bin              1654 glifos sueltos (casi todo kanji),
+                                      SIN TABLA DE CODIGOS
+
+9.2 ORDEN DE SLOT 00..23 COMPARTIDO -- VERIFICADO
+    portrait_full, portrait_oval, portrait_square, portrait_silhouette y
+    label_battle_name comparten el orden: el slot NN es el mismo personaje que
+    NN.gmi. Verificado a ojo: slot 00 = armadura roja/blanca, slot 01 = verde.
+
+9.3 NN_face.tpl NO SON RETRATOS -- VERIFICADO
+    Son las texturas UV de la cara del modelo 3D (5-6 expresiones de 256x256) y
+    salen en grises por no tener CLUT propia.
+
+9.4 GEOMETRIA INTERNA DE LAS TEXTURAS DE HUD -- VERIFICADO
+    Medido sobre el canal alfa de cada PNG exportado. Proporciones de la textura.
+    TEXTURA                      TAMANO   TRAMO UTIL
+    frame_gauge_gold_wide        224x64   canal de la barra:
+                                          u 0,080..0,893 - v 0,234..0,4375
+                                          (el resto es remate y cola ornamental)
+    bar_fill_white               192x16   relleno recto, ocupa toda la textura
+    frame_gauge_scale            224x48   canal alto (exterior)
+                                          u 0,036..0,446 - v 0,229..0,479;
+                                          escalon diagonal u 0,446..0,536;
+                                          canal bajo (interior)
+                                          u 0,536..0,973 - v 0,562..0,812
+    bar_fill_gradient_ye_or      200x32   tramo alto px (0,2)-(89,12);
+                                          diagonal px (89,2)-(118,28);
+                                          tramo bajo px (118,18)-(200,28)
+    emblem_timer                 208x112  aro del reloj:
+                                          u 0,356..0,644 - v 0,125..0,893
+                                          (el resto son las alas horizontales)
+
+    OJO: el escalon del riel de Cosmo y el del relleno NO estan en la misma
+    proporcion (el riel salta un tercio de su alto y el relleno medio), asi que
+    el relleno no se puede estirar como una sola banda: hay que montarlo en
+    tres recortes (alto, diagonal, bajo).
+
+    Otras dos medidas utiles:
+    - frame_gauge_gold_wide tiene canal RECTO: las dos varillas doradas van por
+      las filas 10-14 y 28-32 en todo el ancho, asi que el relleno ocupa las
+      filas 15-27 y tiene que ser PLANO. Con un relleno con codo el escalon se
+      sale del riel.
+    - frame_menu_items_wide (416x192) son TRES marcos de item apilados
+      (filas 8-56, 72-119, 136-184).
+    - frame_menu_bar_stone / frame_panel_ornate: barras de piedra con
+      filigrana; van con margenes laterales de 96-104 px para no deformarla.
+    - font_digits_gold_slim (384x56) = 10 digitos + infinito;
+      font_digits_gold_large (408x56) = 10 digitos + el rotulo "BLASTS!".
+
+9.5 DISPOSICION DEL HUD EN PANTALLA -- VERIFICADO
+    Proporciones de una caja 4:3, que es como se dibujaba en PS2.
+    PIEZA                 MEDIDA
+    relleno de vida       x 0,045..0,412 - y 0,0696..0,0934
+    aro del reloj         x 0,4412..0,5588 - y 0,00..0,2107
+    nombre del luchador   base del texto en y ~ 0,145, pegado al extremo
+                          exterior de su barra
+    "N BLASTS!"           x 0,76..0,985 - y 0,2465..0,3837 (lado derecho, bajo
+                          el nombre de P2)
+    riel de Cosmo         x 0,044..0,438 - y 0,843..0,924
+
+9.6 LAS 15 MINIATURAS DE map.bin SON INTERIORES DE TEMPLO -- VERIFICADO
+    Ninguna corresponde al patio de marmol a plena luz (comprobado
+    renderizandolo). El emparejamiento miniatura <-> escenario queda PENDIENTE.
+
+9.7 AN2D -- ANIMACION 2D DE INTERFAZ -- PARCIAL
+    pretitleanim.bin (id 2422, 1068 B) y mapcursoranim.bin (id 2420, 1296 B)
+    empiezan con la magia ascii "AN2D". Es el guion de las animaciones 2D: la
+    entrada de la pantalla de titulo y el cursor del mapa.
+    +0x00  char[4]  "AN2D"
+    +0x04  u32      version (1)
+    +0x08  u32      cuantos bloques (4 en pretitleanim)
+    +0x0C  u32      0
+    +0x10  u32[n]   offset de cada bloque
+    Cada bloque empieza con un contador y una tabla de n registros de 12 bytes
+    cuyo tercer campo es el offset de un flujo de ordenes dentro del bloque.
+    En esos flujos aparecen COORDENADAS DE PANTALLA EN FLOAT del bufer de la
+    consola (256.0 y 224.0, que es su centro, ademas de 164.0, 102.0, 92.0)
+    mezcladas con codigos de orden chicos.
+    LAS ORDENES NO ESTAN DESCIFRADAS.
+
+9.8 menu.bin (id 8276) -- INVENTARIO CERRADO -- VERIFICADO
+    Se recorrio el contenedor entero, entrada por entrada: cubierto al 99,98 %.
+    NO hay geometria escondida y NO HAY NINGUN PAQUETE VIF (se verifico
+    decodificando, no por heuristica de bits).
+    QUE                                  BYTES      %
+    TIM3 (2 FJF de bancos de textura)    1 534 800  81,02
+    GMI 0x20040319 (las 19 mallas)         318 400  16,81
+    ANM 0x20030818 (14 clips)               20 336   1,07
+    0x20031027 (6 bloques)                   7 680   0,41
+    FJF -> msg (texto en 7 idiomas)          6 512   0,34
+    GCI                                      3 840   0,20
+    MMD (13 piezas de utileria)              2 320   0,12
+    Los 352 B restantes son la cabecera y la tabla del FJF raiz.
+    CONSECUENCIA: la malla de las columnas del salon del menu NO esta en este
+    contenedor, y tampoco en menu_map.bin (4 mallas, todas revisadas).
+
+9.9 0x20031027 -- TABLA DE COLOCACION -- firma NUEVA, SIN VERIFICAR DEL TODO
+    Seis bloques identicos de 1280 B en menu.bin, a partir de 0x1B12E0:
+    +0x00  u32 magic 0x20031027
+    +0x04  u32 tamano (1268)
+    +0x08  u32 n (13)
+    +0x0C  u32 off_tabla (0x20)
+    +0x10  u32 0
+    tabla: n registros de 0x60 B
+           f32[16] matriz (3x3 identidad + traslacion en la fila 3, misma
+                   convencion vector-fila que GMI y que los .gli)
+           char[32] etiqueta ASCII corta ("10".."84")
+    Los 6 x 13 = 78 puntos estan TODOS a Y = 54 y forman seis anillos o racimos
+    en XZ de radio 13-15 unidades (1,4-1,6 m).
+    POR QUE IMPORTA: las 19 mallas de menu.bin vienen todas centradas en el
+    origen y no traen su sitio en la escena. Esta tabla tiene pinta de ser
+    justo esa colocacion. NO VERIFICADO que objeto coloca cada punto.
+
+9.10 select_st -- LA PANTALLA DE SELECCION DE FASE -- IDENTIFICADO
+    ids 6355-6360: select_st.bin (1 159 168 B, 0x20050203), .gli (5808 B),
+    .jnt, _far.gmi (CMPS), _spe.bin y _tex.bin (FJF de 30 TIM). Mismo
+    envoltorio que los escenarios kNN/dNN.
+    La malla 6355_03 ES la escena 3D de esa pantalla: una ladera rocosa de
+    741 x 732 x 2028 unidades con un camino en zigzag, escalinatas y CUATRO
+    TEMPLOS de fronton triangular, columnata lateral y puerta, mas una estatua
+    de figura con tunica en la plataforma mas alta.
+    REGION (coords PS2 de 6355_03)                CONTENIDO
+    x -2100..-1580 - y -320..120 - z 1270..2120   ladera con los cuatro templos
+    x -1453..-1339 - y -712..-560 - z 76..290     estatua con tunica y corona
+    +-3619 en Y                                   telon de cielo (2 cuadrilateros)
+    6355_02 es un segundo tramo equivalente en X positiva; 6355_00 y 6355_01
+    son cuadrilateros de cielo.
+
+9.11 TRAMPA DE EJES AL RECORTAR REGIONES -- VERIFICADO (costo una ronda entera)
+    Los vertices se dejan en coordenadas de consola, con Y HACIA ABAJO, y lo
+    que endereza la malla es un nodo raiz girado 180 grados en X (matriz
+    diag(1, -1, -1)). O sea que la correccion vive en el GRAFO de la escena, no
+    en los vertices. Una herramienta que entregue la geometria en su espacio
+    LOCAL (sin ese nodo) y se exporte tal cual produce una malla CABEZA ABAJO Y
+    ESPEJADA EN Z. Eso fue lo que hizo parecer basura geometrica a las piezas
+    de select_st y dar por no identificado lo que si estaba.
+
+
+===============================================================================
+ 10. MEDICIONES HECHAS EN LA CONSOLA (PCSX2, cuadro a cuadro)
+===============================================================================
+
+Capturadas a 800x600, que es el area 4:3 entera y sin el chrome del emulador.
+PAL corre a 50 c/s: 20 ms por cuadro.
+
+ADVERTENCIA METODOLOGICA -- VERIFICADO a golpes: no medir sobre fotos de la
+ventana del emulador. Esas traen la barra de menu arriba y la barra de estado
+abajo, y medir ahi ya costo una ronda entera de numeros mal (una supuesta
+"banda inferior que aclara hacia abajo" era la barra de estado blanca del
+emulador). El area de juego dentro de un lienzo de 960x540 es
+aproximadamente x 173..787 - y 18..519, pero los bordes no son exactos.
+
+10.1 ARRANQUE DE LA PANTALLA DE TITULO -- VERIFICADO cuadro a cuadro
+    Los caballeros entran DE A UNO, un cuadro cada uno. El cuadro 62 es el
+    primero despues del negro con el que cierra el video; los tiempos se
+    cuentan desde ahi.
+    CUADRO   t        QUE PASA
+    48       --       el video corta a negro
+    49-61    --       negro solido
+    63       0,02 s   Seiya, SOLO, sin nadie mas
+    66       0,08 s   Shiryu
+    67       0,10 s   Hyoga
+    68       0,12 s   Shun
+    69       0,14 s   Ikki, y con el la capa de cintas
+    82       0,40 s   el logo y el disco del zodiaco
+    84-85    0,44 s   DESTELLO BLANCO, dos cuadros
+    91       0,58 s   el logo y el ovalo del subtitulo quedan fijos
+    100      0,76 s   el rotulo de START y el copyright
+    91-325   --       reposo: solo parpadea el rotulo
+    326-330  --       fundido a negro y sigue el modo atraccion
+    NO HAY parallax ni zoom: todo entra solo con opacidad.
+
+    COMO SE LLEGA A ESE ARRANQUE, que no es evidente: un save state del titulo
+    cae EN MEDIO de la pantalla, asi que desde ahi solo se ve el BUCLE y nunca
+    el arranque. Lo que si sirve: al dejar la portada quieta corre el modo
+    atraccion y AL TERMINAR EL VIDEO EL TITULO VUELVE A EMPEZAR DESDE CERO.
+
+10.2 MODO ATRACCION -- MEDIDO
+    Dejando la portada quieta, la imagen no cambia hasta los ~43 s contados
+    desde que la portada termina su fundido de entrada; a partir de ahi corre
+    la atraccion unos 89 s (el video dura 80 s mas los fundidos) y la pantalla
+    vuelve al cuadro EXACTO del titulo. Medido sondeando cada 0,4 s, asi que el
+    numero tiene esa resolucion.
+
+10.3 EL VIDEO DE APERTURA -- VERIFICADO
+    Es el UNICO video del disco: DATA/GX_JP.SFD, 81,3 MB. Flujo de programa
+    MPEG (00 00 01 BA) multiplexado por el middleware CRI Sofdec:
+      video  MPEG-1, 512x448, 50 cuadros/s, ~80 s
+      audio  ADX de CRI (adpcm_adx), estereo, 48000 Hz
+    512x448 ES EXACTAMENTE EL BUFER DEL GRAPHICS SYNTHESIZER del juego, asi que
+    el video no hay que reescalarlo. ffmpeg demultiplexa el Sofdec y trae
+    adpcm_adx de fabrica: no hace falta escribir decodificador.
+
+10.4 ENTRADA AL MENU PRINCIPAL -- VERIFICADO, tiempos desde el pulsado de START
+    DESDE START      QUE PASA
+    0,00 s           el rotulo de START se apaga y deja de parpadear
+    +0,20 a +1,00 s  la imagen queda CONGELADA, identica cuadro a cuadro
+                     (diferencia 0,00 exacta). Es la pausa de carga: no es
+                     negro ni un fundido detenido
+    +1,1 a +3,4 s    la ilustracion se va con un fundido a negro gradual y
+                     continuo; ni destello ni corte seco
+    +3,4 s           aparece lo primero del menu: el cielo estrellado y la
+                     silueta de la estatua vista por detras, los dos juntos
+    +3,4 a +7,0 s    la camara se mueve: arranca muy cerca, por detras y de
+                     costado de la estatua, hace un arco que muestra el perfil
+                     (~+4,6 s) y termina de frente alejandose
+    +6,9 s           la caja dorada aparece como fantasma semitransparente
+    +7,2 s           ya se ven las cuatro columnas y las cuatro antorchas
+    +7,6 s           la caja queda solida; aparecen niebla y fuego en la base
+    +7,8 s           empiezan las particulas de destello azul
+    +9,0 s           reposo
+
+    ENCUADRE FINAL (lienzo de 800x594):
+    ELEMENTO                    CAJA EN PX        EN FRACCIONES
+    Estatua                     225,8 - 600,594   0,281/0,013 - 0,750/1,000
+    Caja dorada del frente      330,155 - 465,320 0,413/0,261 - 0,581/0,539
+    Columna izquierda de atras  150,45 - 230,594  --
+    Columna derecha de atras    565,45 - 650,594  --
+    Las columnas de adelante quedan cortadas por los bordes (izquierda hasta
+    x 90, derecha desde x 710).
+
+    EL MENU NUNCA SE QUEDA QUIETO -- VERIFICADO: terminada la entrada, la
+    diferencia entre cuadros se planta en ~2,0 y NO BAJA NUNCA (fuego, niebla y
+    el reloj zodiacal siguen animados). Cualquier espera por "imagen quieta" se
+    cuelga en esta pantalla.
+
+    LO QUE NO APARECE en 9,8 s de captura: el cartel con el nombre del modo no
+    sale en ningun cuadro, y SE VE UNA SOLA CAJA, no cinco: no hay ninguna que
+    se abra ni anillo que gire en ese tramo.
+
+10.5 MAPA DE LAS 12 CASAS -- VERIFICADO
+    Camara 3D en tercera persona sobre un camino de montana ascendente, con los
+    templos sobre rocas. En reposo se ve UN templo grande en primer plano
+    (x 95..430 - y 220..420, techo a dos aguas con columnas) y un portal
+    ornamentado a la derecha con un busto adentro.
+    PIEZA                      MARCO                  INTERIOR
+    Barra de titulo            x 10..790 - y 5..115   placa x 95..705 - y 30..90
+    Barra inferior (nombre)    x 10..480 - y 450..555 placa x 60..430 - y 470..530
+    Portal de previsualizacion x 440..790 - y 275..595 visor x 480..690 - y 300..460
+    - Estrella dorada centrada en (400, 20), diametro ~45 px, y otra en (740, 300).
+    - Flechas de la barra inferior: arriba en (270, 440) y abajo en (270, 565),
+      ~20 x 14 px.
+    - Glifos del zodiaco de ~18 x 18 px flanqueando el nombre, en x ~130 y
+      x ~395, y ~505.
+    COLORES: placas oscuras #000000/#000101; filigrana plateada de #0a0a1c
+    (sombra) a #434545 (medios, es textura pintada y no color plano); nucleo de
+    la estrella #d3bc8c; texto dorado #a6856f..#d3bc8c; cielo #111022; tierra
+    #504336; vidrio del portal #6b8994.
+    COMO SE MUEVE:
+    - NO HAY CURSOR GRAFICO. La seleccion se lee en el nombre + glifo de la
+      barra inferior, y ese texto cambia DE UN CUADRO AL SIGUIENTE.
+    - LA CAMARA SI INTERPOLA: tras la pulsacion recorre el camino durante ~12
+      cuadros de consola, con diferencia media por paso pareja (6,4 a 10,6 de
+      RGB), o sea movimiento continuo y no un salto.
+    - LA TRANSICION SE PUEDE INTERRUMPIR: una pulsacion contraria corta el
+      viaje y lo manda de vuelta sin esperar a que termine.
+    - En reposo la camara esta QUIETA (diferencia 3,55 entre el primer y el
+      ultimo cuadro, solo el parpadeo de antorchas y estrellas). No hay paneo.
+    - El marco del portal es un overlay 2D fijo (diferencia 3,07), pero su
+      contenido cambia mucho entre casas (39,85): hay una previsualizacion por
+      casa. NO VERIFICADO si es otra camara 3D o un sprite distinto.
+
+10.6 INTRO DEL MODO HISTORIA -- VERIFICADO
+    - Fondo estatico (campo de estrellas 2D) en las 24 capturas: no hay paneo,
+      ni zoom, ni fundidos, ni entrada de personajes en ese tramo.
+    - NO HAY CUADRO DE DIALOGO: el texto va dibujado directo sobre el fondo.
+    - Subtitulo centrado en x ~400, en la banda 0,86..0,95 del alto. Linea 1 en
+      x 238..561 - y 518..549; linea 2 en x 133..666 - y 518..568 (el ancho
+      depende del largo del texto). Color #e7ecff, blanco frio.
+    - SIN efecto de maquina de escribir medible: cada linea aparece entera en la
+      primera captura donde se ve. O sale de golpe, o el tipeo termina en menos
+      de 0,12 s.
+    - NO hay indicador de "seguir" (ni triangulo ni flecha parpadeante) en los
+      24 cuadros: el prologo podria avanzar por temporizador. NO VERIFICADO.
+
+
+===============================================================================
+ 11. LO QUE SIGUE SIN RESOLVER
+===============================================================================
+
+11.1 FIRMAS Y BLOQUES NO IDENTIFICADOS
+    GXL\0, GCI\0, sci\0, obj\0, eve\0, map\0, MMD\0 (animacion de utileria),
+    BMC\0 (.cmb), seds (la secuencia de los bancos de sonido).
+
+11.2 LO QUE NO ESTA EN LOS DATOS -- o sea, lo que SOLO se puede sacar del codigo
+    Esta es la lista que importa para el enfoque funcion por funcion:
+    - SIGNIFICADO DE LOS IDS DE EVENTO 0..5 de 0x20040811, y con ellos las
+      VENTANAS DE CUADROS REALES de cada ataque (startup / active / recovery).
+      La duracion si es dato firme (fps = 60 esta en el archivo).
+    - HITBOXES, DANO, KNOCKBACK y consumo de energia numerico. Las listas de
+      tecnicas son la pantalla de ayuda: traen nombres y cadenas de botones,
+      no numeros.
+    - La MAQUINA DE ESTADOS del combate y los cancels reales (las cadenas de
+      botones de skilllist insinuan cuales existen, no sus ventanas).
+    - La IA.
+    - El mapeo exacto de los codigos de boton 0x0D/0x0E/0x0F/0x11 a puno /
+      patada / especial / guardia (hoy confianza media, deducido de como se
+      combinan).
+    - QUIEN HABLA en cada linea de dialogo (no esta ni en el .bin ni en el
+      guion).
+    - El ROL EXACTO de los clips de .mpl fuera de los slots medidos en 4.8, y
+      todo el tramo del 54 en adelante (tecnicas propias, distintas por
+      personaje).
+    - La POSICION de los GMI de kNN_obj.bin (probablemente en los
+      localizadores .gli, sin confirmar).
+    - Que objeto coloca cada punto de la tabla 0x20031027.
+    - El emparejamiento miniatura de map.bin <-> escenario.
+    - Las ORDENES de AN2D (y con ellas las duraciones reales de las fases de la
+      entrada del titulo; las de 10.1 se midieron de la pantalla, no del guion).
+    - Cual es la pista de musica de la PANTALLA DE TITULO.
+    - El fps de los clips de animacion (30 asumido, confianza media).
+
+11.3 SOBRE EL FPS: HAY DOS RELOJES
+    La linea de tiempo de eventos declara 60 en el archivo. Los clips de
+    animacion no declaran nada y 30 es una suposicion. No mezclarlos sin
+    confirmar cual manda en combate.
+
+
+===============================================================================
+ FIN
+===============================================================================

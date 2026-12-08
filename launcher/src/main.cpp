@@ -230,12 +230,16 @@ void tab_play(App &a, bool game_running, bool tool_running) {
     int mode = a.s.mode;
     if (combo("Modo gráfico", mode, kModes, kModeCount, a.dirty)) a.s.mode = mode;
     ImGui::SameLine();
-    ImGui::TextDisabled(a.s.mode == 0 ? "exacto, idéntico a la PS2" : "más rápido, NO exacto");
+    ImGui::TextDisabled(a.s.mode == 0 ? "exacto contra la referencia del port" : "más rápido, NO exacto");
+    ImGui::TextDisabled("Si al romperse un pilar con mucho polvo bajan los FPS, \"fast\" va más fluido a cambio de menor");
+    ImGui::TextDisabled("precisión visual (medido solo en una GeForce 940MX; no siempre llega a 50).");
     int fps = a.s.fps;
-    if (combo("Límite de FPS", fps, kFps, kFpsCount, a.dirty)) a.s.fps = fps;
+    if (combo("Límite de FPS", fps, kFps, kFpsCount, a.dirty)) set_fps(a.s, fps);
     int lang = a.s.language;
     if (combo("Idioma de la consola", lang, kLanguageNames, kLanguageCount, a.dirty)) a.s.language = lang;
     ImGui::TextDisabled("El juego pide su propio idioma en el primer arranque; en las pruebas esta opción no lo cambió.");
+    ImGui::TextDisabled("Voces: vienen en francés. Para ponerlas en japonés, dentro del juego: Options -> Sound -> Voice Selection -> Japanese");
+    ImGui::TextDisabled("El disco original no trae doblaje oficial en español.");
     int fullscreen = a.s.fullscreen ? 1 : 0;
     if (ImGui::RadioButton("Ventana", &fullscreen, 0)) a.dirty = true;
     ImGui::SameLine();
@@ -250,8 +254,12 @@ void tab_play(App &a, bool game_running, bool tool_running) {
     if (ImGui::Checkbox("Contador de FPS arriba a la izquierda (--fps-counter)", &a.s.fps_counter)) a.dirty = true;
     if (ImGui::Checkbox("FPS Suavizados (--smooth-fps)", &a.s.smooth_fps)) a.dirty = true;
     ImGui::SameLine();
-    if (a.s.smooth_fps && a.s.fps < 2) ImGui::TextColored(kWarn, "elegí FPS 60, 120, 180, 240 o sin límite: con nativo/50 no hace nada");
-    else ImGui::TextDisabled("con FPS 60 o más el juego y el sonido siguen a 1x; no sube los cuadros en pantalla");
+    if (fps_speeds_up_game(a.s.fps) && !a.s.smooth_fps) ImGui::TextColored(kWarn, "destildado: el juego y el sonido van ACELERADOS (cámara rápida)");
+    else if (!fps_speeds_up_game(a.s.fps)) ImGui::TextDisabled("solo actúa con FPS 60 o más (se marca solo al elegirlos)");
+    else ImGui::TextDisabled("el juego y el sonido siguen a 1x; no sube los cuadros en pantalla");
+    if (ImGui::Checkbox("Partículas livianas (--light-particles)", &a.s.light_particles)) a.dirty = true;
+    ImGui::SameLine();
+    ImGui::TextDisabled("GPU modesta o integrada: menos polvo en las rupturas; mejora chica; NO exacto");
     if (ImGui::Checkbox("Nitidez de ventana (--sharp-upscale)", &a.s.sharp_upscale)) a.dirty = true;
     ImGui::SameLine();
     ImGui::TextDisabled("ya es la vista por defecto; esto la fuerza sobre keys.ini");
@@ -262,6 +270,17 @@ void tab_play(App &a, bool game_running, bool tool_running) {
     if (ImGui::Checkbox("Audio HD (--audio-hd)", &a.s.audio_hd)) a.dirty = true;
     ImGui::SameLine();
     ImGui::TextDisabled("mezcla en coma flotante con limitador suave; NO idéntico al chip de la PS2");
+    if (ImGui::Checkbox("Audio propio: voces y música (--custom-audio)", &a.s.custom_audio)) a.dirty = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Archivos <id>.wav, .ogg o .adx; el id de cada audio sale de tools/re/audio_map.py.\nSin archivo suena el del disco. La ISO no se modifica.\nVoces en japonés: dentro del juego, Options -> Sound -> Voice Selection -> Japanese.");
+    ImGui::TextDisabled("carpeta de audio: %s", audio_dir(a.s).c_str());
+    if (ImGui::Checkbox("Idioma «Latino» en la pantalla de idiomas (--latino)", &a.s.latino)) a.dirty = true;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(tool_running || a.s.iso.empty() || a.s.memcard.empty());
+    if (ImGui::Button("Crear archivos de Latino")) run_tool(a, "latino", latino_command(a.s));
+    ImGui::EndDisabled();
+    if (latino_ready(a.s)) ImGui::TextDisabled("archivos listos en %s", latino_dir(a.s).c_str());
+    else if (a.s.latino) ImGui::TextColored(kWarn, "faltan los archivos: apretá «Crear archivos de Latino» (sin ellos se juega sin la opción)");
+    else ImGui::TextDisabled("textos en español latino; se crean desde tu ISO");
     if (before_opts.mode != a.s.mode || before_opts.fps != a.s.fps || before_opts.language != a.s.language || before_opts.fullscreen != a.s.fullscreen || before_opts.widescreen != a.s.widescreen || before_opts.res_scale != a.s.res_scale ||
         before_opts.audio_hd != a.s.audio_hd)
         a.s.profile.clear();  // tocar una opcion a mano deja de ser el perfil elegido (el combo muestra "personalizado")
@@ -378,7 +397,9 @@ void tab_controls(App &a) {
 
 void tab_prepare(App &a, bool tool_running) {
     ImGui::TextWrapped("Prepara el juego a partir de tu ISO: baja el runtime (ps2-native-recomp) y le aplica los parches, extrae el ejecutable, lo traduce a C++ y lo compila. Tarda decenas de minutos la primera vez y usa varios GB de disco. Nada de esto se comparte ni se versiona.");
-    text_field("Carpeta del runtime", a.s.runtime_dir, a.dirty);
+    std::string runtime = a.s.runtime_dir;
+    if (text_field("Carpeta del runtime", runtime, a.dirty)) set_runtime_dir(a.s, runtime);  // ps2run y la carpeta del juego la siguen
+    ImGui::TextDisabled("al cambiarla, «ps2run» y «Carpeta del juego» (pestaña Jugar) pasan a los de esta carpeta");
     text_field("bash (vacío = buscarlo)", a.s.bash, a.dirty);
     ImGui::Separator();
     ImGui::TextUnformatted("Programas necesarios");
@@ -441,7 +462,7 @@ void ui(App &a) {
     if (a.tool_was_running && !tool_running) {
         a.add("[" + a.tool_name + "] terminó con código " + std::to_string(a.tool.exit_code()));
         if (a.tool.exit_code() == 0 && a.tool_name == "preparar") {
-            autodetect_paths(a.s);  // el ps2run nuevo y la carpeta del juego recien generada
+            adopt_prepared_runtime(a.s);  // el ps2run nuevo y la carpeta del juego recien generada
             a.dirty = true;
         }
         a.refresh();

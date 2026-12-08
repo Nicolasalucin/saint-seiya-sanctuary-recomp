@@ -1,0 +1,25 @@
+# Reemplazos con Shun y Hyoga iguales a la base (2026-12-07): de a una con Shun, todas juntas con ambos.
+2B5720
+353270
+353460
+353470
+3534C0
+353550
+3535B0
+353640
+353650
+353760
+353770
+3537A0
+356450
+3564D0
+# Fase 4: ejecutadas en Shun/Hyoga o en la ruta de Latino con capturas iguales a la base.
+353300
+355780
+356340
+# Puerta de menu (tools/run/menu-gate.sh, F-0127, 2026-12-08): capturas iguales en el arranque y la pantalla de idiomas.
+353E70
+3553A0
+355C80
+315100
+315240

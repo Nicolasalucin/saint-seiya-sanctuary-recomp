@@ -85,9 +85,12 @@ struct Settings {
     int res_scale = 0;      // indice de kResScales (0 = 1x nativa: no se pasa --res-scale)
     bool fps_counter = true;  // --fps-counter: la tasa de cuadros arriba a la izquierda del juego (no es parte de los perfiles)
     bool smooth_fps = false;      // --smooth-fps: con --fps 60 o mas el juego sigue a su reloj nativo, sin acelerarse (no es parte de los perfiles)
+    bool light_particles = false;  // --light-particles: dibuja una de cada dos particulas en las tandas masivas; NO exacto (no es parte de los perfiles)
     bool sharp_upscale = false;   // --sharp-upscale: filtro de nitidez de la ventana (no es parte de los perfiles)
     bool dump_textures = false;   // --dump-textures <textures_dir>: vuelca las texturas dibujadas (no es parte de los perfiles)
     bool load_textures = false;   // --load-textures <textures_dir>: carga los .png modificados de esa carpeta
+    bool custom_audio = false;    // --custom-audio <audio_dir>: reemplaza audios del disco por archivos del usuario (no es parte de los perfiles)
+    bool latino = false;          // --latino <latino_dir>: «Latino» en la pantalla de idiomas (no es parte de los perfiles)
     bool audio_hd = false;  // --audio-hd: mezcla en float con limitador suave (no cambia el estado del chip de sonido)
     std::string profile;                          // el perfil elegido (solo para mostrarlo; las opciones de arriba son las que valen)
     std::vector<Profile> profiles;                // los del usuario
@@ -108,6 +111,19 @@ Settings default_settings(const std::string &start_dir);
 
 // Completa ps2run y la carpeta del juego a partir de runtime_dir cuando faltan o no existen (despues de preparar el juego).
 void autodetect_paths(Settings &s);
+
+// El usuario cambia la carpeta del runtime: ps2run y la carpeta del juego pasan a ser los de la nueva, existan o no los de la anterior.
+// Con la misma carpeta no toca nada (se respeta un ps2run puesto a mano).
+void set_runtime_dir(Settings &s, const std::string &dir);
+// Despues de preparar el juego con exito: ps2run es el recien compilado (build/native-saintseiya) aunque haya otro, y la carpeta del juego
+// la de esa carpeta del runtime.
+void adopt_prepared_runtime(Settings &s);
+
+// Los topes de 60 o mas (indice >= kFpsFirstFast en kFps) aceleran el juego PAL si no va --smooth-fps.
+inline constexpr int kFpsFirstFast = 2;
+inline bool fps_speeds_up_game(int fps) { return fps >= kFpsFirstFast && fps < kFpsCount; }
+// El usuario elige un tope de FPS: con 60 o mas se marca solo "FPS suavizados" (puede destildarlo despues si busca camara rapida).
+void set_fps(Settings &s, int fps);
 
 // La orden para jugar. Siempre lleva --window o --fullscreen: sin ellos ps2run corre sin ventana. Con mandos reasignados
 // agrega SDL_GAMECONTROLLERCONFIG al entorno.
@@ -144,6 +160,12 @@ std::string merge_keys_ini(const std::string &text, const std::map<std::string, 
 std::string keys_ini_value(const std::string &text, const std::string &name);
 // La carpeta de texturas (volcado y reemplazo): "textures" junto a la memory card.
 std::string textures_dir(const Settings &s);
+// La carpeta de audios de reemplazo (<id>.wav/.ogg/.adx): "audio" junto a la memory card.
+std::string audio_dir(const Settings &s);
+// «Latino»: su carpeta (junto a la memory card), si ya se generaron los archivos, y la orden que los genera desde la ISO.
+std::string latino_dir(const Settings &s);
+bool latino_ready(const Settings &s);
+Command latino_command(const Settings &s);
 // El keys.ini que lee ps2run: esta junto a la memory card (la "carpeta del juego" de ps2run es la de --memcard, no --game-dir).
 std::string keys_ini_path(const Settings &s);
 // Escribe las teclas elegidas en keys_ini_path (lo crea si falta). Sin cambios no toca el archivo. `message` dice que paso.

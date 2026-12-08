@@ -1,0 +1,1054 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -81,6 +81,8 @@
+         runtime/src/hw.cpp
+         runtime/src/cop.cpp
+         runtime/src/disc.cpp
++        runtime/src/custom_audio.cpp
++        runtime/src/custom_audio_vorbis.cpp
+         runtime/src/disc_folder.cpp
+         runtime/src/disc_bundle.cpp
+         runtime/src/dmac.cpp
+@@ -109,6 +111,12 @@
+         runtime/src/iop/romdir.cpp
+         runtime/src/iop/cdvdfsv.cpp)
+     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
++    # Ogg Vorbis for --custom-audio: used when the file is there. The glob is checked on every build, so fetching it later rebuilds
++    file(GLOB PS2_STB_VORBIS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/stb_vorbis.c)
++    if(PS2_STB_VORBIS)
++        set_source_files_properties(runtime/src/custom_audio_vorbis.cpp PROPERTIES
++            INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb COMPILE_DEFINITIONS PS2_HAVE_STB_VORBIS)
++    endif()
+     # the interpreter (runtime/src/interp.cpp) decodes with the recompiler's tables
+     target_include_directories(ps2runtime PRIVATE recomp)
+     if(NOT EMSCRIPTEN)
+@@ -210,6 +218,12 @@
+     # the picture pace's hold (runtime/include/ps2/pace.hpp) with made-up games, no game and no runtime needed: ninja ps2pacetest
+     add_executable(ps2pacetest EXCLUDE_FROM_ALL tests/pace.cpp)
+     target_include_directories(ps2pacetest PRIVATE runtime/include)
++    # --custom-audio (runtime/src/custom_audio.cpp) on a made-up disc, no game needed: ninja ps2audiofilestest
++    add_executable(ps2audiofilestest EXCLUDE_FROM_ALL tests/audio_files.cpp)
++    target_link_libraries(ps2audiofilestest PRIVATE ps2runtime)
++    if(WIN32)
++        target_link_libraries(ps2audiofilestest PRIVATE synchronization)
++    endif()
+     # the lines of the picture each video mode shows (480p must not be cut like a TV picture): ninja ps2displaylinestest
+     add_executable(ps2displaylinestest EXCLUDE_FROM_ALL tests/display_lines.cpp)
+     target_include_directories(ps2displaylinestest PRIVATE runtime/src)
+--- a/runtime/src/disc.cpp
++++ b/runtime/src/disc.cpp
+@@ -1,4 +1,5 @@
+ #include "ps2/disc.hpp"
++#include "ps2/custom_audio.hpp"
+ #include "ps2/disc_bundle.hpp"
+ #include "ps2/hitch.hpp"
+ #include "ps2/os.hpp"
+@@ -172,6 +173,12 @@
+     std::fprintf(stderr, "[disc] %s: %zu files, %llu sectors, layer 1 at %u\n", name.c_str(), g_index.size(),
+                  static_cast<unsigned long long>(g_size / kSector), g_layer1);
+     g_indexed = true;
++    {  // --custom-audio and PS2_AFS_LOG: nothing happens unless one of them is set
++        const auto afs = g_index.find("DATA/AFSDATA.AFS");
++        const custom_audio::Extent was = afs == g_index.end() ? custom_audio::Extent{} : custom_audio::Extent{afs->second.sector, afs->second.size};
++        const custom_audio::Extent now = custom_audio::attach(g_reader, g_size, was);
++        if (afs != g_index.end() && now.sector != was.sector) afs->second = {now.sector, now.size, false};
++    }
+     if (!os::env("PS2_DISC_CHECK").empty()) self_check();
+     return true;
+ }
+@@ -183,6 +190,10 @@
+     const cost::Timer time_it(cost::kDisc);
+     const std::size_t want = static_cast<std::size_t>(count) * kSector;
+     if (cost::on()) cost::g_disc_bytes += want;
++    if (custom_audio::active() && custom_audio::read_added(static_cast<std::uint64_t>(sector) * kSector, out, want)) {
++        custom_audio::after_read(static_cast<std::uint64_t>(sector) * kSector, out, want);
++        return true;
++    }
+     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
+     const std::size_t got = g_reader(static_cast<std::uint64_t>(sector) * kSector, out, want);
+     if (hitch::on()) {  // PS2_HITCH_LOG=<ms>: a disc read that held the game up (one third of the limit, since a frame has other work too)
+@@ -190,6 +201,7 @@
+         if (ms > hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] disc read of %u sectors at sector %u (%.1f MB) took %.1f ms\n", count, sector, want / 1048576.0, ms);
+     }
+     if (got < want) std::memset(static_cast<std::uint8_t *>(out) + got, 0, want - got);
++    if (custom_audio::active()) custom_audio::after_read(static_cast<std::uint64_t>(sector) * kSector, out, want);
+     // A game on a two-layer disc reads the second layer with the same sector numbers, which simply continue: the layer
+     // boundary is not a gap in the image. Say so once, and say it when a read comes back short (the rest is filled with
+     // zeros, which would otherwise go unnoticed). PS2_TRACE_DISC=1 prints every read in layer 1 and past the 4 GiB line.
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -120,7 +120,7 @@
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--patches file]\n"
+                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
+-                 "              [--mode normal|fast] [--fps native|50|60|120|180|240|unlimited] [--res-scale 1|2|3|4] [--audio-hd] [--fps-counter] [--sharp-upscale] [--smooth-fps] [--dump-textures <folder>] [--load-textures <folder>] [--help]\n");
++                 "              [--mode normal|fast] [--fps native|50|60|120|180|240|unlimited] [--res-scale 1|2|3|4] [--audio-hd] [--fps-counter] [--sharp-upscale] [--smooth-fps] [--dump-textures <folder>] [--load-textures <folder>] [--custom-audio <folder>] [--help]\n");
+     return 2;
+ }
+ 
+@@ -687,6 +687,11 @@
+             ps2::os::set_env(a == "--dump-textures" ? "PS2_TEX_DUMP" : "PS2_TEX_OVERRIDES", argv[++i]);
+         } else if (a == "--dump-textures" || a == "--load-textures") {
+             return false;
++        } else if (a == "--custom-audio" && i + 1 < argc) {
++            // the user's sound files in place of entries of the disc (runtime/src/custom_audio.cpp); read before the image opens
++            ps2::os::set_env("PS2_CUSTOM_AUDIO", argv[++i]);
++        } else if (a == "--custom-audio") {
++            return false;
+         } else if ((a == "--mode" || a == "--fps" || a == "--res-scale") && i + 1 < argc) {
+             const std::string v = argv[++i];
+             if (a == "--res-scale") {
+@@ -989,7 +994,7 @@
+         else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
+         else if ((a == "--mode" || a == "--fps" || a == "--res-scale") && i + 1 < argc) ++i;   // already applied by apply_play_options
+         else if (a == "--audio-hd" || a == "--fps-counter" || a == "--sharp-upscale" || a == "--smooth-fps") {}   // already applied by apply_play_options
+-        else if ((a == "--dump-textures" || a == "--load-textures") && i + 1 < argc) ++i;   // idem
++        else if ((a == "--dump-textures" || a == "--load-textures" || a == "--custom-audio") && i + 1 < argc) ++i;   // idem
+         else return usage();
+     }
+ #ifdef PS2_WINDOW
+--- /dev/null
++++ b/runtime/include/ps2/custom_audio.hpp
+@@ -0,0 +1,75 @@
++#pragma once
++
++// --custom-audio (PS2_CUSTOM_AUDIO=<folder>): plays the user's own sound files instead of entries of DATA/AFSDATA.AFS, without
++// touching the disc image. A file named <entry id>.wav, .ogg or .adx replaces that entry. At start-up each one is turned into an
++// ADX stream with the original entry's channels, rate and loop. The game's CRI library finds an entry by adding up the sizes of
++// the ones before it (they are packed one after another, sector by sector), so a longer file cannot simply be pointed at
++// elsewhere: the whole AFS is presented again, repacked, in sectors past the end of the disc, and the file system says it is
++// there. Entries that are not replaced are still read from the image. With the option off nothing here runs.
++// PS2_AFS_LOG=<file>: writes the id of every AFS entry the disc layer is asked for, one line each time the entry changes.
++
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <map>
++#include <string>
++#include <vector>
++
++namespace ps2::custom_audio {
++
++// A replacement longer than this is refused (the longest sound on the disc seen so far is under two minutes).
++constexpr int kMostSeconds = 20 * 60;
++
++struct Pcm {
++    int channels = 0, rate = 0;
++    std::vector<std::int16_t> samples;  // interleaved
++};
++
++// What an original ADX header says: what a replacement has to look like.
++struct Shape {
++    int channels = 0, rate = 0;
++    bool loop = false;
++};
++
++bool parse_wav(const std::vector<std::uint8_t> &file, Pcm &out, std::string &why);
++bool decode_ogg(const std::vector<std::uint8_t> &file, Pcm &out, std::string &why);  // custom_audio_vorbis.cpp
++Pcm convert(const Pcm &in, int channels, int rate);
++bool parse_adx_shape(const std::uint8_t *head, std::size_t size, Shape &out);
++std::vector<std::uint8_t> encode_adx(const Pcm &pcm, bool loop);
++int entry_id(const std::string &stem);  // "123" -> 123; anything but digits -> -1
++
++using Reader = std::function<std::size_t(std::uint64_t offset, void *out, std::size_t size)>;
++
++// The AFS as the game is to see it: its table, then the entries packed one after another, then the name table.
++class Layout {
++public:
++    // `toc` is the AFS's start up to the first entry (the table is inside it); false if the entries are not packed as expected.
++    bool build(const std::vector<std::uint8_t> &head, std::map<std::uint32_t, std::vector<std::uint8_t>> replacements, std::string &why);
++    std::uint64_t size() const { return size_; }
++    // Fills `size` bytes at `offset` of the new AFS; `original` reads the old one (offsets from its own start).
++    void read(std::uint64_t offset, std::uint8_t *out, std::size_t size, const Reader &original) const;
++    int entry_at(std::uint64_t offset, bool &replaced) const;  // the id whose sectors hold `offset`, or -1
++
++private:
++    struct Part {
++        std::uint64_t at = 0, length = 0, from = 0;  // in the new AFS; `from` is an offset in the old one when data is empty
++        std::vector<std::uint8_t> data;
++        int id = -1;
++    };
++    std::vector<Part> parts_;  // sorted by `at`
++    std::uint64_t size_ = 0;
++};
++
++extern bool g_active;
++inline bool active() { return g_active; }
++// Where a file is in the image.
++struct Extent {
++    std::uint32_t sector = 0, size = 0;
++};
++// Called once the image is open, with AFSDATA.AFS's place (size 0 when the image has none). Returns where the game is to find it:
++// the same place, unless entries were replaced.
++Extent attach(const Reader &disc, std::uint64_t disc_bytes, Extent afs);
++bool read_added(std::uint64_t offset, void *out, std::size_t size);  // true: the span is past the disc and was filled here
++void after_read(std::uint64_t offset, void *out, std::size_t size);  // changes the file system's record of the AFS, and logs
++
++}
+--- /dev/null
++++ b/runtime/src/custom_audio.cpp
+@@ -0,0 +1,508 @@
++#include "ps2/custom_audio.hpp"
++#include "ps2/os.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <map>
++#include <mutex>
++#include <new>
++
++namespace ps2::custom_audio {
++
++bool g_active = false;
++
++namespace {
++
++constexpr std::size_t kSectorBytes = 2048, kBlock = 18, kPerBlock = 32;
++constexpr std::uint64_t kMostFile = 256u * 1024 * 1024;
++constexpr std::size_t kMostHeld = 1024u * 1024 * 1024;  // all the replacements together
++// The game plays a loop of 18 s over again and one of 4 s only once (measured on its menu music; where the limit is, and why,
++// is not known), so a shorter looping replacement is written out several times.
++constexpr std::size_t kLeastLoopSeconds = 20;
++
++std::uint32_t le32(const std::uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | std::uint32_t{p[3]} << 24; }
++std::uint16_t le16(const std::uint8_t *p) { return static_cast<std::uint16_t>(p[0] | p[1] << 8); }
++std::uint32_t be32(const std::uint8_t *p) { return std::uint32_t{p[0]} << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
++std::uint16_t be16(const std::uint8_t *p) { return static_cast<std::uint16_t>(p[0] << 8 | p[1]); }
++void put_be16(std::vector<std::uint8_t> &v, std::size_t at, std::uint32_t x) {
++    v[at] = static_cast<std::uint8_t>(x >> 8);
++    v[at + 1] = static_cast<std::uint8_t>(x);
++}
++void put_be32(std::vector<std::uint8_t> &v, std::size_t at, std::uint32_t x) {
++    put_be16(v, at, x >> 16);
++    put_be16(v, at + 2, x & 0xFFFF);
++}
++
++struct State {
++    std::uint64_t afs = 0;       // where the AFS starts in the image
++    std::uint64_t moved_at = 0;  // where the repacked one starts, past the end of the disc; 0: not moved
++    Layout layout;
++    Reader disc;
++    std::vector<std::pair<std::uint64_t, std::uint8_t>> record;  // (offset in the image, byte): the directory record of the AFS
++    std::vector<std::pair<std::uint64_t, std::uint32_t>> starts;  // (offset in the image, id), sorted, for the log
++    std::vector<std::uint32_t> sizes;
++    std::FILE *log = nullptr;
++    std::uint32_t logged = ~0u;
++    std::mutex log_mutex;
++};
++State g;
++
++std::uint64_t sectors_of(std::uint64_t bytes) { return (bytes + kSectorBytes - 1) / kSectorBytes * kSectorBytes; }
++void put_le32(std::uint8_t *p, std::uint32_t x) {
++    for (int i = 0; i < 4; ++i) p[i] = static_cast<std::uint8_t>(x >> (8 * i));
++}
++
++// The bytes of the ISO 9660 directory record of a file that starts at `sector` with `size`, changed to the new place.
++bool record_patch(const Reader &disc, std::uint32_t sector, std::uint32_t size, std::uint32_t to_sector, std::uint32_t to_size) {
++    std::uint8_t want[16];
++    auto both = [](std::uint8_t *p, std::uint32_t x) {
++        put_le32(p, x);
++        for (int i = 0; i < 4; ++i) p[4 + i] = static_cast<std::uint8_t>(x >> (24 - 8 * i));
++    };
++    both(want, sector);
++    both(want + 8, size);
++    std::uint8_t changed[16];
++    both(changed, to_sector);
++    both(changed + 8, to_size);
++    std::vector<std::uint8_t> data(kSectorBytes);
++    g.record.clear();
++    for (std::uint32_t s = 16; s < std::min<std::uint32_t>(sector, 4096); ++s) {  // directories come before the files
++        if (disc(std::uint64_t{s} * kSectorBytes, data.data(), data.size()) != data.size()) break;
++        for (std::size_t at = 0; at + sizeof want <= data.size(); ++at)
++            if (std::memcmp(&data[at], want, sizeof want) == 0)
++                for (std::size_t i = 0; i < sizeof want; ++i) g.record.emplace_back(std::uint64_t{s} * kSectorBytes + at + i, changed[i]);
++    }
++    return !g.record.empty();
++}
++
++}
++
++bool Layout::build(const std::vector<std::uint8_t> &head, std::map<std::uint32_t, std::vector<std::uint8_t>> replacements, std::string &why) {
++    parts_.clear();
++    size_ = 0;
++    if (head.size() < 16 || std::memcmp(head.data(), "AFS\0", 4) != 0) {
++        why = "not an AFS";
++        return false;
++    }
++    const std::uint32_t count = le32(&head[4]);
++    if (!count || count > 65535 || head.size() < 16 + count * 8ull) {
++        why = "the table does not fit";
++        return false;
++    }
++    const std::uint32_t first = le32(&head[8]), names_at = le32(&head[8 + count * 8ull]), names_size = le32(&head[12 + count * 8ull]);
++    if (first != head.size()) {
++        why = "the first entry is not where the table says";
++        return false;
++    }
++    Part table;
++    table.data = head;
++    table.length = head.size();
++    parts_.push_back(std::move(table));
++    std::uint64_t at = first, expected = first;
++    for (std::uint32_t i = 0; i < count; ++i) {
++        const std::uint32_t offset = le32(&head[8 + i * 8ull]), length = le32(&head[12 + i * 8ull]);
++        if (offset != expected) {
++            why = "entry " + std::to_string(i) + " is not packed after the one before it";
++            return false;
++        }
++        expected += sectors_of(length);
++        Part part;
++        part.at = at;
++        part.id = static_cast<int>(i);
++        part.from = offset;
++        std::uint32_t now = length;
++        if (const auto r = replacements.find(i); r != replacements.end()) {
++            part.data = std::move(r->second);
++            now = static_cast<std::uint32_t>(part.data.size());
++        }
++        part.length = sectors_of(now);
++        put_le32(&parts_[0].data[8 + i * 8ull], static_cast<std::uint32_t>(at));
++        put_le32(&parts_[0].data[12 + i * 8ull], now);
++        at += part.length;
++        if (part.length) parts_.push_back(std::move(part));
++    }
++    if (names_at && names_size) {
++        Part names;
++        names.at = at;
++        names.from = names_at;
++        names.length = sectors_of(names_size);
++        put_le32(&parts_[0].data[8 + count * 8ull], static_cast<std::uint32_t>(at));
++        at += names.length;
++        parts_.push_back(std::move(names));
++    }
++    if (at > 0xFFFFF800ull) {
++        why = "the repacked AFS would pass 4 GB";
++        return false;
++    }
++    size_ = at;
++    return true;
++}
++
++void Layout::read(std::uint64_t offset, std::uint8_t *out, std::size_t size, const Reader &original) const {
++    std::memset(out, 0, size);
++    auto part = std::upper_bound(parts_.begin(), parts_.end(), offset, [](std::uint64_t o, const Part &p) { return o < p.at; });
++    if (part != parts_.begin()) --part;
++    for (; part != parts_.end() && part->at < offset + size; ++part) {
++        const std::uint64_t from = std::max(offset, part->at), to = std::min(offset + size, part->at + part->length);
++        if (from >= to) continue;
++        const std::uint64_t inside = from - part->at;
++        std::uint8_t *dst = out + (from - offset);
++        const std::size_t length = static_cast<std::size_t>(to - from);
++        if (part->data.empty()) original(part->from + inside, dst, length);
++        else if (inside < part->data.size()) std::memcpy(dst, part->data.data() + inside, std::min<std::size_t>(length, part->data.size() - static_cast<std::size_t>(inside)));
++    }
++}
++
++int Layout::entry_at(std::uint64_t offset, bool &replaced) const {
++    auto part = std::upper_bound(parts_.begin(), parts_.end(), offset, [](std::uint64_t o, const Part &p) { return o < p.at; });
++    if (part == parts_.begin()) return -1;
++    --part;
++    if (offset >= part->at + part->length) return -1;
++    replaced = !part->data.empty();
++    return part->id;
++}
++
++int entry_id(const std::string &stem) {
++    if (stem.empty() || stem.size() > 6) return -1;
++    int id = 0;
++    for (const char c : stem) {
++        if (c < '0' || c > '9') return -1;
++        id = id * 10 + (c - '0');
++    }
++    return id;
++}
++
++bool parse_wav(const std::vector<std::uint8_t> &f, Pcm &out, std::string &why) {
++    if (f.size() < 12 || std::memcmp(f.data(), "RIFF", 4) != 0 || std::memcmp(f.data() + 8, "WAVE", 4) != 0) {
++        why = "not a RIFF/WAVE file";
++        return false;
++    }
++    int format = 0, channels = 0, bits = 0;
++    std::uint32_t rate = 0;
++    const std::uint8_t *data = nullptr;
++    std::size_t data_size = 0;
++    for (std::size_t at = 12; at + 8 <= f.size();) {
++        const std::size_t length = le32(f.data() + at + 4), have = std::min<std::size_t>(length, f.size() - at - 8);
++        const std::uint8_t *body = f.data() + at + 8;
++        if (std::memcmp(f.data() + at, "fmt ", 4) == 0 && have >= 16) {
++            format = le16(body);
++            channels = le16(body + 2);
++            rate = le32(body + 4);
++            bits = le16(body + 14);
++            if (format == 0xFFFE && have >= 26) format = le16(body + 24);  // WAVE_FORMAT_EXTENSIBLE: the sub-format's first word
++        } else if (std::memcmp(f.data() + at, "data", 4) == 0) {
++            data = body;
++            data_size = have;
++        }
++        at += 8 + length + (length & 1);
++    }
++    const bool integer = format == 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32), real = format == 3 && bits == 32;
++    if (!data || channels < 1 || channels > 8 || rate < 4000 || rate > 192000 || (!integer && !real)) {
++        why = "unsupported WAVE format (use PCM 8/16/24/32 bit or 32 bit float)";
++        return false;
++    }
++    const std::size_t width = static_cast<std::size_t>(bits / 8), count = data_size / width / channels * channels;
++    if (!count) {
++        why = "no samples";
++        return false;
++    }
++    if (count / channels > static_cast<std::uint64_t>(rate) * kMostSeconds) {
++        why = "longer than 20 minutes";
++        return false;
++    }
++    out.channels = channels;
++    out.rate = static_cast<int>(rate);
++    out.samples.resize(count);
++    for (std::size_t i = 0; i < count; ++i) {
++        const std::uint8_t *p = data + i * width;
++        int v = 0;
++        if (real) {
++            float x;
++            std::memcpy(&x, p, 4);
++            v = static_cast<int>(std::lround(std::clamp(std::isfinite(x) ? x : 0.0f, -1.0f, 1.0f) * 32767.0f));
++        } else if (bits == 8) {
++            v = (static_cast<int>(p[0]) - 128) * 256;
++        } else {
++            v = static_cast<std::int16_t>(le16(p + width - 2));
++        }
++        out.samples[i] = static_cast<std::int16_t>(v);
++    }
++    return true;
++}
++
++Pcm convert(const Pcm &in, int channels, int rate) {
++    Pcm out;
++    out.channels = channels;
++    out.rate = rate;
++    const std::size_t frames = in.channels ? in.samples.size() / in.channels : 0;
++    if (!frames || channels < 1 || rate < 1) return out;
++    const std::size_t length = static_cast<std::size_t>((static_cast<std::uint64_t>(frames) * rate + in.rate / 2) / in.rate);
++    out.samples.resize(length * channels);
++    auto at = [&](std::size_t frame, int channel) -> double {
++        if (channels == 1 && in.channels > 1) {
++            double sum = 0;
++            for (int c = 0; c < in.channels; ++c) sum += in.samples[frame * in.channels + c];
++            return sum / in.channels;
++        }
++        return in.samples[frame * in.channels + std::min(channel, in.channels - 1)];
++    };
++    for (std::size_t i = 0; i < length; ++i) {
++        const double where = static_cast<double>(i) * in.rate / rate;  // linear between the two nearest input samples
++        const std::size_t a = std::min(static_cast<std::size_t>(where), frames - 1), b = std::min(a + 1, frames - 1);
++        const double t = where - static_cast<double>(a);
++        for (int c = 0; c < channels; ++c)
++            out.samples[i * channels + c] = static_cast<std::int16_t>(std::lround(at(a, c) * (1 - t) + at(b, c) * t));
++    }
++    return out;
++}
++
++bool parse_adx_shape(const std::uint8_t *h, std::size_t size, Shape &out) {
++    if (size < 0x14 || h[0] != 0x80 || h[1] != 0 || h[4] != 3 || h[5] != kBlock || h[6] != 4 || h[7] < 1 || h[7] > 2) return false;
++    out.channels = h[7];
++    out.rate = static_cast<int>(be32(h + 8));
++    const std::size_t data = be16(h + 2) + 4u;
++    // version 4: alignment u16 at 0x20, loop count u16 at 0x22, loop flag u32 at 0x24 (seen in the disc's own looping entries)
++    out.loop = h[0x12] == 4 && size >= 0x38 && data >= 0x3E && be16(h + 0x22) == 1 && be32(h + 0x24) == 1;
++    return out.rate >= 4000 && out.rate <= 96000;
++}
++
++std::vector<std::uint8_t> encode_adx(const Pcm &pcm, bool loop) {
++    const std::size_t channels = static_cast<std::size_t>(pcm.channels), once = pcm.samples.size() / channels;
++    const std::size_t least = loop ? kLeastLoopSeconds * static_cast<std::size_t>(pcm.rate) : 0;
++    const std::size_t frames = once && once < least ? (least + once - 1) / once * once : once;
++    const std::size_t blocks = (frames + kPerBlock - 1) / kPerBlock, start = loop ? kSectorBytes : 0x28;
++    const std::size_t body = blocks * kBlock * channels;
++    // the end mark; every looping stream of the disc is a whole number of sectors, its end mark filling the last one (without
++    // that the game played a looping replacement once only)
++    const std::size_t total = loop ? (start + body + kBlock + kSectorBytes - 1) / kSectorBytes * kSectorBytes : start + body + kBlock;
++    std::vector<std::uint8_t> out(total, 0);
++    put_be16(out, 0, 0x8000);
++    put_be16(out, 2, static_cast<std::uint32_t>(start - 4));
++    out[4] = 3;
++    out[5] = kBlock;
++    out[6] = 4;
++    out[7] = static_cast<std::uint8_t>(channels);
++    put_be32(out, 8, static_cast<std::uint32_t>(pcm.rate));
++    put_be32(out, 0x0C, static_cast<std::uint32_t>(frames));
++    put_be16(out, 0x10, 500);
++    out[0x12] = 4;
++    if (loop) {  // the whole file, from the first block, which starts on a sector
++        put_be16(out, 0x22, 1);
++        put_be32(out, 0x24, 1);
++        put_be32(out, 0x28, 0);
++        put_be32(out, 0x2C, static_cast<std::uint32_t>(start));
++        put_be32(out, 0x30, static_cast<std::uint32_t>(frames));
++        put_be32(out, 0x34, static_cast<std::uint32_t>(start + body));
++    }
++    std::memcpy(out.data() + start - 6, "(c)CRI", 6);
++
++    const double z = std::cos(2.0 * 3.14159265358979323846 * 500.0 / pcm.rate), a = std::sqrt(2.0) - z, b = std::sqrt(2.0) - 1.0;
++    const double c = (a - std::sqrt((a + b) * (a - b))) / b;
++    const int c1 = static_cast<int>(std::floor(c * 8192.0)), c2 = static_cast<int>(std::floor(c * c * -4096.0));
++    std::vector<int> h1(channels, 0), h2(channels, 0), o1(channels, 0), o2(channels, 0);
++    std::size_t at = start;
++    for (std::size_t n = 0; n < blocks; ++n) {
++        for (std::size_t ch = 0; ch < channels; ++ch, at += kBlock) {
++            int x[kPerBlock];
++            for (std::size_t i = 0; i < kPerBlock; ++i) {
++                const std::size_t f = n * kPerBlock + i;
++                x[i] = f < frames ? pcm.samples[(f % once) * channels + ch] : 0;
++            }
++            int most = 0, p1 = o1[ch], p2 = o2[ch];
++            for (const int v : x) {  // the largest difference from the prediction made with the true samples
++                most = std::max(most, std::abs(v - ((c1 * p1 + c2 * p2) >> 12)));
++                p2 = p1;
++                p1 = v;
++            }
++            const int scale = std::clamp((most + 6) / 7, 1, 0x2000);
++            put_be16(out, at, static_cast<std::uint32_t>(scale - 1));
++            for (std::size_t i = 0; i < kPerBlock; ++i) {
++                const int guess = (c1 * h1[ch] + c2 * h2[ch]) >> 12;
++                const int nibble = std::clamp(static_cast<int>(std::lround(static_cast<double>(x[i] - guess) / scale)), -8, 7);
++                const int made = std::clamp(nibble * scale + guess, -32768, 32767);  // what the game's decoder will have
++                h2[ch] = h1[ch];
++                h1[ch] = made;
++                out[at + 2 + i / 2] |= static_cast<std::uint8_t>((nibble & 15) << (i & 1 ? 0 : 4));
++            }
++            o1[ch] = x[kPerBlock - 1];
++            o2[ch] = x[kPerBlock - 2];
++        }
++    }
++    put_be16(out, start + body, 0x8001);
++    put_be16(out, start + body + 2, static_cast<std::uint32_t>(total - start - body - 4));
++    return out;
++}
++
++Extent attach(const Reader &disc, std::uint64_t disc_bytes, Extent afs) {
++    namespace fs = std::filesystem;
++    g_active = false;
++    if (g.log) std::fclose(g.log);
++    g.log = nullptr;
++    g.layout = Layout{};
++    g.moved_at = 0;
++    g.record.clear();
++    g.starts.clear();
++    g.sizes.clear();
++    g.logged = ~0u;
++    const std::string folder = os::env("PS2_CUSTOM_AUDIO"), log = os::env("PS2_AFS_LOG");
++    if (folder.empty() && log.empty()) return afs;
++    const std::uint64_t afs_offset = std::uint64_t{afs.sector} * kSectorBytes;
++    std::uint8_t head[12];
++    if (!afs.size || disc(afs_offset, head, sizeof head) != sizeof head || std::memcmp(head, "AFS\0", 4) != 0) {
++        std::fprintf(stderr, "[audio-files] this image has no DATA/AFSDATA.AFS: --custom-audio does nothing\n");
++        return afs;
++    }
++    const std::uint32_t count = le32(head + 4), first_entry = le32(head + 8);
++    if (count == 0 || count > 65535 || first_entry < 16 + count * 8u || first_entry > (1u << 22)) return afs;
++    std::vector<std::uint8_t> start(first_entry);
++    if (disc(afs_offset, start.data(), start.size()) != start.size()) return afs;
++    const std::uint8_t *toc = start.data() + 8;
++    g.afs = afs_offset;
++    g.disc = disc;
++    for (std::uint32_t i = 0; i < count; ++i) {
++        g.starts.emplace_back(afs_offset + le32(&toc[i * 8]), i);
++        g.sizes.push_back(le32(&toc[i * 8 + 4]));
++    }
++    std::sort(g.starts.begin(), g.starts.end());
++    if (!log.empty()) g.log = os::open(log, "wb");
++
++    std::map<int, fs::path> chosen;
++    if (!folder.empty()) {
++        std::error_code error;
++        auto rank = [](const std::string &e) { return e == ".adx" ? 0 : e == ".wav" ? 1 : e == ".ogg" ? 2 : 3; };
++        auto lower = [](std::string s) {
++            for (char &c : s) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
++            return s;
++        };
++        for (fs::directory_iterator it(os::path(folder), error), end; !error && it != end; it.increment(error)) {
++            const std::string extension = lower(os::utf8(it->path().extension()));
++            const int id = entry_id(os::utf8(it->path().stem()));
++            std::error_code unreadable;  // one bad entry must not end the walk
++            if (rank(extension) == 3 || !it->is_regular_file(unreadable)) continue;
++            if (id < 0 || static_cast<std::uint32_t>(id) >= count) {
++                std::fprintf(stderr, "[audio-files] %s: the name must be an entry id from 0 to %u; not used\n", os::utf8(it->path().filename()).c_str(), count - 1);
++                continue;
++            }
++            auto [slot, fresh] = chosen.try_emplace(id, it->path());
++            if (!fresh) {
++                if (rank(extension) < rank(lower(os::utf8(slot->second.extension())))) slot->second = it->path();
++                std::fprintf(stderr, "[audio-files] more than one file names entry %d; %s is used\n", id, os::utf8(slot->second.filename()).c_str());
++            }
++        }
++        if (error) std::fprintf(stderr, "[audio-files] cannot read the folder %s\n", folder.c_str());
++    }
++    std::map<std::uint32_t, std::vector<std::uint8_t>> replacements;
++    std::size_t held = 0;
++    for (const auto &[id, path] : chosen) {
++        const std::string name = os::utf8(path.filename());
++        const std::uint64_t original = afs_offset + le32(&toc[id * 8]);
++        std::uint8_t first[0x40] = {};
++        Shape shape;
++        if (le32(&toc[id * 8 + 4]) < sizeof first || disc(original, first, sizeof first) != sizeof first || !parse_adx_shape(first, sizeof first, shape)) {
++            std::fprintf(stderr, "[audio-files] %s: entry %d is not ADX sound; not used\n", name.c_str(), id);
++            continue;
++        }
++        std::vector<std::uint8_t> stream;
++        std::string why = "cannot read it (or it is empty or larger than 256 MB)";
++        try {
++            std::error_code error;
++            const std::uint64_t length = fs::file_size(path, error);
++            std::vector<std::uint8_t> file;
++            std::FILE *in = !error && length && length <= kMostFile ? os::open(os::utf8(path), "rb") : nullptr;
++            if (in) {
++                file.resize(static_cast<std::size_t>(length));
++                if (std::fread(file.data(), 1, file.size(), in) != file.size()) file.clear();
++                std::fclose(in);
++            }
++            if (!file.empty() && file.size() >= 0x14 && file[0] == 0x80 && file[1] == 0) {
++                Shape own;
++                if (file.size() >= 0x40 && parse_adx_shape(file.data(), file.size(), own) && own.channels == shape.channels) {
++                    if (own.loop && be32(&file[0x30]) - std::min(be32(&file[0x28]), be32(&file[0x30])) < kLeastLoopSeconds * static_cast<std::size_t>(own.rate))
++                        std::fprintf(stderr, "[audio-files] %s: its loop is shorter than %zu s; the game may play it only once\n", name.c_str(), kLeastLoopSeconds);
++                    shape = own;  // the file's own rate and loop are what plays
++                    stream = std::move(file);
++                }
++                else why = "this ADX has other channels than the original, or a kind that is not supported";
++            } else if (!file.empty()) {
++                Pcm pcm;
++                const bool wave = file.size() >= 4 && std::memcmp(file.data(), "RIFF", 4) == 0;
++                const bool vorbis = file.size() >= 4 && std::memcmp(file.data(), "OggS", 4) == 0;
++                if (!wave && !vorbis) why = "neither a WAVE, an Ogg nor an ADX file";
++                else if (wave ? parse_wav(file, pcm, why) : decode_ogg(file, pcm, why)) {
++                    const Pcm fit = convert(pcm, shape.channels, shape.rate);
++                    if (!fit.samples.empty()) stream = encode_adx(fit, shape.loop);
++                    else why = "no samples";
++                }
++            }
++        } catch (const std::bad_alloc &) {
++            stream.clear();
++            why = "not enough memory for it";
++        }
++        if (!stream.empty() && held + stream.size() > kMostHeld) {
++            stream.clear();
++            why = "the replacements together would pass 1 GB";
++        }
++        if (stream.empty()) {
++            std::fprintf(stderr, "[audio-files] %s: %s; the disc's sound plays\n", name.c_str(), why.c_str());
++            continue;
++        }
++        std::fprintf(stderr, "[audio-files] entry %d <- %s (%d channel(s), %d Hz%s, %zu bytes)\n", id, name.c_str(), shape.channels, shape.rate,
++                     shape.loop ? ", looping" : "", stream.size());
++        held += stream.size();
++        replacements[static_cast<std::uint32_t>(id)] = std::move(stream);
++    }
++    Extent result = afs;
++    const std::size_t chosen_count = replacements.size();
++    if (chosen_count) {
++        std::string why;
++        const std::uint64_t moved = sectors_of(disc_bytes) / kSectorBytes + 16;
++        if (!g.layout.build(start, std::move(replacements), why)) {
++            std::fprintf(stderr, "[audio-files] cannot repack the AFS: %s; the disc's sound plays\n", why.c_str());
++        } else if (!record_patch(disc, afs.sector, afs.size, static_cast<std::uint32_t>(moved), static_cast<std::uint32_t>(g.layout.size()))) {
++            std::fprintf(stderr, "[audio-files] the directory record of the AFS was not found; the disc's sound plays\n");
++        } else {
++            g.moved_at = moved * kSectorBytes;
++            result = {static_cast<std::uint32_t>(moved), static_cast<std::uint32_t>(g.layout.size())};
++        }
++    }
++    if (!folder.empty())
++        std::fprintf(stderr, "[audio-files] %zu of %u entries replaced from %s (%.1f MB in memory)\n", g.moved_at ? chosen_count : std::size_t{0}, count,
++                     folder.c_str(), g.moved_at ? held / 1048576.0 : 0.0);
++    g_active = g.log || g.moved_at;
++    return result;
++}
++
++bool read_added(std::uint64_t offset, void *out, std::size_t size) {
++    if (!g.moved_at || offset < g.moved_at) return false;
++    g.layout.read(offset - g.moved_at, static_cast<std::uint8_t *>(out), size,
++                  [](std::uint64_t at, void *to, std::size_t n) { return g.disc(g.afs + at, to, n); });
++    return true;
++}
++
++void after_read(std::uint64_t offset, void *out, std::size_t size) {
++    for (const auto &[at, byte] : g.record)
++        if (at >= offset && at < offset + size) static_cast<std::uint8_t *>(out)[at - offset] = byte;
++    if (!g.log) return;
++    std::uint32_t id = ~0u;
++    bool added = false;
++    if (g.moved_at && offset >= g.moved_at) {
++        if (const int found = g.layout.entry_at(offset - g.moved_at, added); found >= 0) id = static_cast<std::uint32_t>(found);
++    } else {
++        auto next = std::upper_bound(g.starts.begin(), g.starts.end(), std::make_pair(offset, ~0u));
++        if (next != g.starts.begin()) {
++            const auto &[begins, i] = *(next - 1);
++            if (offset < begins + g.sizes[i]) id = i;
++        }
++    }
++    const std::lock_guard<std::mutex> lock(g.log_mutex);
++    if (id != ~0u && id != g.logged) {
++        std::fprintf(g.log, "%u%s\n", id, added ? " replaced" : "");
++        std::fflush(g.log);
++    }
++    g.logged = id;
++}
++
++}
+--- /dev/null
++++ b/runtime/src/custom_audio_vorbis.cpp
+@@ -0,0 +1,57 @@
++// Ogg Vorbis for --custom-audio, with stb_vorbis (public domain / MIT, Sean Barrett). The file is not part of this repository:
++// the port's preparation fetches a fixed version into third_party/stb. Without it, .ogg files are reported and not used.
++#include "ps2/custom_audio.hpp"
++
++#ifdef PS2_HAVE_STB_VORBIS  // set by CMakeLists.txt when third_party/stb/stb_vorbis.c is there
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wunused-value"
++#pragma GCC diagnostic ignored "-Wunused-parameter"
++#pragma GCC diagnostic ignored "-Wsign-compare"
++#pragma GCC diagnostic ignored "-Wunused-function"
++#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
++#define STB_VORBIS_NO_STDIO
++#define STB_VORBIS_NO_PUSHDATA_API
++#include "stb_vorbis.c"
++#pragma GCC diagnostic pop
++#include <memory>
++
++namespace ps2::custom_audio {
++
++bool decode_ogg(const std::vector<std::uint8_t> &file, Pcm &out, std::string &why) {
++    why = "not an Ogg Vorbis file that can be decoded (Opus is not supported)";
++    int error = 0;
++    stb_vorbis *v = stb_vorbis_open_memory(file.data(), static_cast<int>(file.size()), &error, nullptr);
++    if (!v) return false;
++    const std::unique_ptr<stb_vorbis, void (*)(stb_vorbis *)> closer(v, stb_vorbis_close);
++    const stb_vorbis_info info = stb_vorbis_get_info(v);
++    const int channels = info.channels, rate = static_cast<int>(info.sample_rate);
++    if (channels < 1 || channels > 8 || rate < 4000 || rate > 192000) return false;
++    out.channels = channels;
++    out.rate = rate;
++    out.samples.clear();
++    short block[4096];
++    const std::size_t most = static_cast<std::size_t>(rate) * kMostSeconds * channels;
++    for (int frames; (frames = stb_vorbis_get_samples_short_interleaved(v, channels, block, 4096)) > 0;) {
++        out.samples.insert(out.samples.end(), block, block + static_cast<std::size_t>(frames) * channels);
++        if (out.samples.size() > most) {
++            out.samples.clear();
++            why = "longer than 20 minutes";
++            return false;
++        }
++    }
++    if (out.samples.empty()) return false;
++    why.clear();
++    return true;
++}
++
++}
++#else
++namespace ps2::custom_audio {
++
++bool decode_ogg(const std::vector<std::uint8_t> &, Pcm &, std::string &why) {
++    why = "this build has no Ogg Vorbis decoder (third_party/stb/stb_vorbis.c was missing); use .wav";
++    return false;
++}
++
++}
++#endif
+--- /dev/null
++++ b/tests/audio_files.cpp
+@@ -0,0 +1,293 @@
++// --custom-audio (runtime/src/custom_audio.cpp) on a made-up disc; no game and no sound device needed: ninja ps2audiofilestest
++// Run: ps2audiofilestest <empty folder> [some.ogg]
++#include "ps2/custom_audio.hpp"
++#include "ps2/os.hpp"
++
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <string>
++
++using namespace ps2;
++using custom_audio::Pcm;
++
++static int g_failed = 0;
++#define CHECK(x)                                                    \
++    do {                                                            \
++        if (!(x)) {                                                 \
++            std::fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #x); \
++            ++g_failed;                                             \
++        }                                                           \
++    } while (0)
++
++using Bytes = std::vector<std::uint8_t>;
++
++static void le(Bytes &v, std::size_t at, std::uint32_t x, int n) {
++    for (int i = 0; i < n; ++i) v[at + i] = static_cast<std::uint8_t>(x >> (8 * i));
++}
++static std::uint32_t be(const Bytes &v, std::size_t at, int n) {
++    std::uint32_t x = 0;
++    for (int i = 0; i < n; ++i) x = x << 8 | v[at + i];
++    return x;
++}
++static std::uint32_t rd(const std::uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | std::uint32_t{p[3]} << 24; }
++
++static Pcm tone(int channels, int rate, double seconds, double hz) {
++    Pcm p;
++    p.channels = channels;
++    p.rate = rate;
++    const int n = static_cast<int>(seconds * rate);
++    for (int i = 0; i < n; ++i)
++        for (int c = 0; c < channels; ++c) p.samples.push_back(static_cast<std::int16_t>(9000 * std::sin(6.283185307179586 * hz * (c + 1) * i / rate)));
++    return p;
++}
++
++static Bytes wav(const Pcm &p) {
++    Bytes f(44 + p.samples.size() * 2, 0);
++    std::memcpy(f.data(), "RIFF", 4);
++    le(f, 4, static_cast<std::uint32_t>(f.size() - 8), 4);
++    std::memcpy(&f[8], "WAVEfmt ", 8);
++    le(f, 16, 16, 4);
++    le(f, 20, 1, 2);
++    le(f, 22, p.channels, 2);
++    le(f, 24, p.rate, 4);
++    le(f, 28, p.rate * p.channels * 2, 4);
++    le(f, 32, p.channels * 2, 2);
++    le(f, 34, 16, 2);
++    std::memcpy(&f[36], "data", 4);
++    le(f, 40, static_cast<std::uint32_t>(p.samples.size() * 2), 4);
++    for (std::size_t i = 0; i < p.samples.size(); ++i) le(f, 44 + 2 * i, static_cast<std::uint16_t>(p.samples[i]), 2);
++    return f;
++}
++
++// The standard ADX decoder, written apart from the encoder: the coefficients from the header's cutoff, 12 bit fraction.
++static Pcm decode(const Bytes &a) {
++    Pcm p;
++    p.channels = a[7];
++    p.rate = static_cast<int>(be(a, 8, 4));
++    const std::size_t frames = be(a, 12, 4), start = be(a, 2, 2) + 4;
++    const double z = std::cos(6.283185307179586 * be(a, 0x10, 2) / p.rate), x = std::sqrt(2.0) - z, y = std::sqrt(2.0) - 1.0;
++    const double c = (x - std::sqrt((x + y) * (x - y))) / y;
++    const int c1 = static_cast<int>(std::floor(c * 8192.0)), c2 = static_cast<int>(std::floor(c * c * -4096.0));
++    p.samples.assign(frames * p.channels, 0);
++    for (int ch = 0; ch < p.channels; ++ch) {
++        int h1 = 0, h2 = 0;
++        for (std::size_t f = 0; f < frames; ++f) {
++            const std::size_t block = start + (f / 32 * p.channels + ch) * 18;
++            const int scale = static_cast<int>(be(a, block, 2)) + 1;
++            int n = a[block + 2 + (f % 32) / 2] >> ((f & 1) ? 0 : 4) & 15;
++            if (n > 7) n -= 16;
++            int s = n * scale + ((c1 * h1 + c2 * h2) >> 12);
++            s = s < -32768 ? -32768 : s > 32767 ? 32767 : s;
++            h2 = h1;
++            h1 = s;
++            p.samples[f * p.channels + ch] = static_cast<std::int16_t>(s);
++        }
++    }
++    return p;
++}
++
++static double snr(const Pcm &want, const Pcm &got) {
++    double signal = 0, noise = 0;
++    for (std::size_t i = 0; i < want.samples.size() && i < got.samples.size(); ++i) {
++        signal += double(want.samples[i]) * want.samples[i];
++        noise += double(want.samples[i] - got.samples[i]) * (want.samples[i] - got.samples[i]);
++    }
++    return 10 * std::log10(signal / (noise + 1));
++}
++
++static void write_file(const std::filesystem::path &p, const Bytes &data) {
++    std::FILE *f = os::open(os::utf8(p), "wb");
++    CHECK(f != nullptr);
++    if (!f) return;
++    std::fwrite(data.data(), 1, data.size(), f);
++    std::fclose(f);
++}
++
++// A disc image with one directory record (sector 20) and an AFS (sector 30) of four entries: ADX voice, ADX looping, data, ADX.
++struct Disc {
++    Bytes image;
++    std::uint32_t afs_sector = 30, afs_size = 0;
++    std::vector<Bytes> entries;
++};
++static Disc make_disc() {
++    Disc d;
++    d.entries = {custom_audio::encode_adx(tone(1, 48000, 0.5, 300), false), custom_audio::encode_adx(tone(2, 48000, 22, 200), true),
++                 Bytes(5000, 0x5A), custom_audio::encode_adx(tone(1, 24000, 0.25, 500), false)};
++    Bytes afs(4096, 0);
++    std::memcpy(afs.data(), "AFS\0", 4);
++    le(afs, 4, 4, 4);
++    std::uint32_t at = 4096;
++    for (std::size_t i = 0; i < d.entries.size(); ++i) {
++        le(afs, 8 + 8 * i, at, 4);
++        le(afs, 12 + 8 * i, static_cast<std::uint32_t>(d.entries[i].size()), 4);
++        at += static_cast<std::uint32_t>((d.entries[i].size() + 2047) / 2048 * 2048);
++    }
++    le(afs, 8 + 8 * 4, at, 4);
++    le(afs, 12 + 8 * 4, 4 * 48, 4);
++    for (const Bytes &e : d.entries) {
++        const std::size_t begin = afs.size();
++        afs.insert(afs.end(), e.begin(), e.end());
++        afs.resize(begin + (e.size() + 2047) / 2048 * 2048, 0);
++    }
++    afs.insert(afs.end(), 4 * 48, 'n');
++    afs.resize((afs.size() + 2047) / 2048 * 2048, 0);
++    d.afs_size = static_cast<std::uint32_t>(afs.size());
++    d.image.assign(30 * 2048, 0);
++    std::uint8_t *record = &d.image[20 * 2048 + 100];
++    for (int i = 0; i < 4; ++i) {
++        record[i] = static_cast<std::uint8_t>(d.afs_sector >> (8 * i));
++        record[4 + i] = static_cast<std::uint8_t>(d.afs_sector >> (24 - 8 * i));
++        record[8 + i] = static_cast<std::uint8_t>(d.afs_size >> (8 * i));
++        record[12 + i] = static_cast<std::uint8_t>(d.afs_size >> (24 - 8 * i));
++    }
++    d.image.insert(d.image.end(), afs.begin(), afs.end());
++    return d;
++}
++
++static Bytes read_disc(const Disc &d, const custom_audio::Reader &reader, std::uint64_t offset, std::size_t size) {
++    Bytes out(size, 0xEE);
++    if (custom_audio::active() && custom_audio::read_added(offset, out.data(), size)) {
++        custom_audio::after_read(offset, out.data(), size);
++        return out;
++    }
++    std::memset(out.data(), 0, size);
++    reader(offset, out.data(), size);
++    if (custom_audio::active()) custom_audio::after_read(offset, out.data(), size);
++    (void)d;
++    return out;
++}
++
++int main(int argc, char **argv) {
++    if (argc < 2) {
++        std::fprintf(stderr, "usage: ps2audiofilestest <empty folder> [some.ogg]\n");
++        return 2;
++    }
++    const std::filesystem::path folder = os::path(argv[1]);
++    std::filesystem::create_directories(folder);
++
++    CHECK(custom_audio::entry_id("0") == 0 && custom_audio::entry_id("3312") == 3312);
++    CHECK(custom_audio::entry_id("") == -1 && custom_audio::entry_id("12a") == -1 && custom_audio::entry_id("-1") == -1 && custom_audio::entry_id("1234567") == -1);
++
++    // WAVE in, the same samples out; broken files are refused
++    const Pcm original = tone(2, 44100, 0.5, 440);
++    Pcm parsed;
++    std::string why;
++    CHECK(custom_audio::parse_wav(wav(original), parsed, why) && parsed.channels == 2 && parsed.rate == 44100 && parsed.samples == original.samples);
++    Bytes bad = wav(original);
++    bad[20] = 6;  // A-law
++    CHECK(!custom_audio::parse_wav(bad, parsed, why));
++    CHECK(!custom_audio::parse_wav(Bytes(10, 0), parsed, why));
++    Bytes cut = wav(original);
++    cut.resize(44 + 1001);  // the data chunk promises more than the file holds
++    CHECK(custom_audio::parse_wav(cut, parsed, why) && parsed.samples.size() == 500);
++    Pcm endless;
++    endless.channels = 1;
++    endless.rate = 4000;
++    endless.samples.assign(4000u * (custom_audio::kMostSeconds + 1), 0);
++    CHECK(!custom_audio::parse_wav(wav(endless), parsed, why) && why == "longer than 20 minutes");
++
++    const Pcm mono = custom_audio::convert(original, 1, 48000);
++    CHECK(mono.channels == 1 && mono.rate == 48000 && mono.samples.size() == 24000);
++    CHECK(custom_audio::convert(tone(1, 48000, 0.1, 100), 2, 48000).samples.size() == 9600);
++
++    // ADX out: a decoder written apart gets the sound back
++    for (const int channels : {1, 2}) {
++        const Pcm in = tone(channels, 48000, 1.0, 700);
++        const Bytes adx = custom_audio::encode_adx(in, false);
++        custom_audio::Shape shape;
++        CHECK(custom_audio::parse_adx_shape(adx.data(), adx.size(), shape) && shape.channels == channels && shape.rate == 48000 && !shape.loop);
++        CHECK(be(adx, 12, 4) == 48000);
++        CHECK(snr(in, decode(adx)) > 25.0);
++    }
++    {  // a short loop is written out until it reaches 20 s, the whole file being sectors; a long one is left as it is
++        const Bytes adx = custom_audio::encode_adx(tone(2, 32000, 3.0, 250), true);
++        custom_audio::Shape shape;
++        CHECK(custom_audio::parse_adx_shape(adx.data(), adx.size(), shape) && shape.loop);
++        CHECK(be(adx, 12, 4) == 21u * 32000 && be(adx, 0x30, 4) == 21u * 32000 && be(adx, 0x28, 4) == 0);
++        CHECK(be(adx, 0x2C, 4) == 2048 && adx.size() % 2048 == 0);
++        const std::size_t end = be(adx, 0x34, 4);
++        CHECK(end + 18 <= adx.size() && be(adx, end, 2) == 0x8001 && end + 4 + be(adx, end + 2, 2) == adx.size());
++        CHECK(be(custom_audio::encode_adx(tone(1, 48000, 25.0, 100), true), 12, 4) == 25u * 48000);
++    }
++
++    // the whole path on the made-up disc
++    const Disc d = make_disc();
++    const custom_audio::Reader reader = [&](std::uint64_t offset, void *out, std::size_t size) -> std::size_t {
++        const std::size_t have = offset < d.image.size() ? std::min<std::size_t>(size, d.image.size() - static_cast<std::size_t>(offset)) : 0;
++        if (have) std::memcpy(out, d.image.data() + offset, have);
++        return have;
++    };
++    const custom_audio::Extent was{d.afs_sector, d.afs_size};
++    os::set_env("PS2_CUSTOM_AUDIO", "");
++    os::set_env("PS2_AFS_LOG", "");
++    custom_audio::Extent now = custom_audio::attach(reader, d.image.size(), was);
++    CHECK(!custom_audio::active() && now.sector == was.sector && now.size == was.size);  // off: nothing at all
++
++    write_file(folder / "0.wav", wav(tone(2, 44100, 2.0, 1000)));  // longer than the original, other shape
++    write_file(folder / "2.wav", wav(tone(1, 48000, 0.1, 1000)));  // entry 2 is not sound
++    write_file(folder / "9.wav", wav(tone(1, 48000, 0.1, 1000)));  // no such entry
++    write_file(folder / "3.wav", Bytes(100, 1));                   // not a wave
++    write_file(folder / "readme.txt", Bytes(3, 'a'));
++    os::set_env("PS2_CUSTOM_AUDIO", os::utf8(folder));
++    now = custom_audio::attach(reader, d.image.size(), was);
++    CHECK(custom_audio::active() && now.sector > d.image.size() / 2048 && now.size != was.size);
++
++    const Bytes record = read_disc(d, reader, 20 * 2048, 2048);
++    CHECK(rd(&record[100]) == now.sector && rd(&record[108]) == now.size && be(record, 104, 4) == now.sector && be(record, 112, 4) == now.size);
++    const std::uint64_t base = std::uint64_t{now.sector} * 2048;
++    const Bytes afs = read_disc(d, reader, base, now.size);
++    CHECK(std::memcmp(afs.data(), "AFS\0", 4) == 0 && rd(&afs[4]) == 4);
++    std::uint32_t expected = 4096;
++    for (int i = 0; i < 4; ++i) {
++        const std::uint32_t at = rd(&afs[8 + 8 * i]), size = rd(&afs[12 + 8 * i]);
++        CHECK(at == expected && at + size <= afs.size());  // packed one after another
++        expected += (size + 2047) / 2048 * 2048;
++        if (at + size > afs.size()) continue;
++        const Bytes entry(afs.begin() + at, afs.begin() + at + size);
++        if (i == 0) {
++            custom_audio::Shape shape;
++            CHECK(custom_audio::parse_adx_shape(entry.data(), entry.size(), shape) && shape.channels == 1 && shape.rate == 48000 && be(entry, 12, 4) == 96000);
++        } else {
++            CHECK(entry == d.entries[i]);  // not replaced: the disc's bytes
++        }
++    }
++    CHECK(rd(&afs[40]) == expected && rd(&afs[44]) == 4 * 48 && afs[expected] == 'n');
++    // a read in pieces gives the same bytes as one read
++    Bytes pieces;
++    for (std::uint64_t o = 0; o < now.size; o += 6144) {
++        const Bytes part = read_disc(d, reader, base + o, std::min<std::size_t>(6144, now.size - static_cast<std::size_t>(o)));
++        pieces.insert(pieces.end(), part.begin(), part.end());
++    }
++    CHECK(pieces == afs);
++    // the rest of the image is untouched
++    const Bytes old = read_disc(d, reader, std::uint64_t{was.sector} * 2048, was.size);
++    CHECK(std::memcmp(old.data(), d.image.data() + was.sector * 2048, was.size) == 0);
++
++    os::set_env("PS2_CUSTOM_AUDIO", os::utf8(folder / "nothing_here"));
++    now = custom_audio::attach(reader, d.image.size(), was);
++    CHECK(!custom_audio::active() && now.sector == was.sector);
++
++    if (argc > 2) {
++        std::FILE *f = os::open(argv[2], "rb");
++        CHECK(f != nullptr);
++        Bytes data;
++        if (f) {
++            std::uint8_t chunk[4096];
++            for (std::size_t n; (n = std::fread(chunk, 1, sizeof chunk, f)) > 0;) data.insert(data.end(), chunk, chunk + n);
++            std::fclose(f);
++        }
++        Pcm ogg;
++        why.clear();
++        const bool ok = custom_audio::decode_ogg(data, ogg, why);
++        CHECK(ok && ogg.channels >= 1 && ogg.rate >= 8000 && ogg.samples.size() > static_cast<std::size_t>(ogg.rate));
++        double energy = 0;
++        for (const auto s : ogg.samples) energy += double(s) * s;
++        std::printf("ogg: %s, %d channel(s), %d Hz, %.2f s, rms %.0f %s\n", ok ? "decoded" : "refused", ogg.channels, ogg.rate,
++                    ogg.channels ? ogg.samples.size() / double(ogg.channels) / ogg.rate : 0.0, ogg.samples.empty() ? 0.0 : std::sqrt(energy / ogg.samples.size()), why.c_str());
++        CHECK(!custom_audio::decode_ogg(Bytes(200, 7), ogg, why));
++    }
++    std::printf("audio files test: %s (%d failures)\n", g_failed ? "FAILED" : "passed", g_failed);
++    return g_failed ? 1 : 0;
++}

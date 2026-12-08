@@ -1,0 +1,115 @@
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -74,6 +74,7 @@
+         runtime/src/os.cpp
+         runtime/src/dispatch.cpp
+         runtime/src/probe_hooks.cpp
++        runtime/src/overrides.cpp
+         runtime/src/interp.cpp
+         recomp/r5900.cpp
+         runtime/src/system.cpp
+diff -ruN a/recomp/codegen.cpp b/recomp/codegen.cpp
+--- a/recomp/codegen.cpp
++++ b/recomp/codegen.cpp
+@@ -246,6 +246,7 @@
+                 flush();
+                 out_ << label(a) << ":\n";
+             }
++            if (options_.overrides.count(a)) line(std::format("{{ bool override_run(Cpu &, std::uint32_t, std::uint32_t); if (override_run(c, {}, depth)) return; }}", pc(a)));
+             if (options_.probes.count(a)) line(std::format("probe(c, {});", pc(a)));
+             const Insn i = at(a);
+             const Flow fl = flow(i.op);
+@@ -545,10 +546,10 @@
+         const std::uint32_t x = i.rt() == 0 ? i.rs() : i.rs() == 0 ? i.rt() : 0u;
+         const std::uint32_t t = i.branch_target(), a = i.pc;
+         if (x == 0 || t >= a || !in_unit(t) || !have_label(t)) return 0;
+-        if (options_.probes.count(a) || options_.toggles.count(a) || options_.probes.count(a + 4) || options_.toggles.count(a + 4)) return 0;
++        if (options_.probes.count(a) || options_.toggles.count(a) || options_.probes.count(a + 4) || options_.overrides.count(a + 4) || options_.toggles.count(a + 4)) return 0;
+         int counts = 0;
+         for (std::uint32_t p = t; p < a; p += 4) {
+-            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p) || options_.toggles.count(p)) return 0;
++            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p) || options_.overrides.count(p) || options_.toggles.count(p)) return 0;
+             const Insn s = at(p);
+             if (s.word == 0u) continue;
+             if ((s.op != Addiu && s.op != Addi) || s.rs() != x || s.rt() != x || s.simm() != -1) return 0;
+@@ -653,7 +654,7 @@
+     bool vu0_flags_unseen(const Insn &i) {
+         if (vu0_old_ || vu0_flag_effect(i) != Vu0Flags::Sets) return false;
+         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
+-            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) || options_.toggles.count(a)) return false;
++            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) || options_.overrides.count(a) || options_.toggles.count(a)) return false;
+             next = at(a);
+             return flow(next.op) == Flow::None;
+         });
+diff -ruN a/recomp/codegen.hpp b/recomp/codegen.hpp
+--- a/recomp/codegen.hpp
++++ b/recomp/codegen.hpp
+@@ -26,6 +26,7 @@
+     std::string output;
+     std::uint32_t unit_bits = 14;
+     std::set<std::uint32_t> probes;
++    std::set<std::uint32_t> overrides;
+     std::map<std::uint32_t, Toggle> toggles;
+     // Not 0: the translation becomes a loadable library of the runner (runtime/src/ee_live.cpp) and table.cpp exports its
+     // ps2_ee_live_stamp() and ps2_ee_live_init() instead of register_generated_code().
+diff -ruN a/recomp/main.cpp b/recomp/main.cpp
+--- a/recomp/main.cpp
++++ b/recomp/main.cpp
+@@ -200,6 +200,7 @@
+             return 1;
+         }
+     }
++    std::string overrides_path;
+     std::string elf_path = argv[1], entries_path, out, probes_path, toggles_path, modules_dir, overlays_dir;
+     bool stats = false;
+     for (int i = 2; i < argc; ++i) {
+@@ -208,6 +209,7 @@
+         else if (arg == "--stats") stats = true;
+         else if (arg == "--out" && i + 1 < argc) out = argv[++i];
+         else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
++        else if (arg == "--overrides" && i + 1 < argc) overrides_path = argv[++i];
+         else if (arg == "--toggles" && i + 1 < argc) toggles_path = argv[++i];
+         else if (arg == "--modules" && i + 1 < argc) modules_dir = argv[++i];
+         else if (arg == "--overlays" && i + 1 < argc) overlays_dir = argv[++i];
+@@ -335,6 +337,8 @@
+         if (!out.empty()) {
+             CodegenOptions options;
+             options.output = out;
++            if (!overrides_path.empty())
++                for (std::uint32_t a : read_entries(overrides_path).main) options.overrides.insert(a);
+             if (!probes_path.empty())
+                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
+             if (!toggles_path.empty()) options.toggles = read_toggles(toggles_path);
+diff -ruN a/runtime/src/overrides.cpp b/runtime/src/overrides.cpp
+--- a/runtime/src/overrides.cpp
++++ b/runtime/src/overrides.cpp
+@@ -0,0 +1,7 @@
++// Reemplazos de funciones: version vacia. tools/run/ss-port.sh copia encima src/overrides/overrides.cpp del proyecto.
++// eerecomp --overrides <archivo> pone una llamada a gen::override_run() en la entrada de cada direccion listada.
++#include "ps2/generated.hpp"
++
++namespace gen {
++bool override_run(ps2::Cpu &, std::uint32_t, std::uint32_t) { return false; }
++}  // namespace gen
+diff -ruN a/scripts/port.sh b/scripts/port.sh
+--- a/scripts/port.sh
++++ b/scripts/port.sh
+@@ -186,6 +186,8 @@
+ [ ! -f "$game/toggles.txt" ] || toggles=(--toggles "$game/toggles.txt")  # instructions a patch switches at run time (pnach.py)
+ probes=()
+ [ ! -f "$game/probes.txt" ] || probes=(--probes "$game/probes.txt")  # addresses that call probe() (dispatch.cpp, probe_hooks.cpp)
++overrides=()
++[ ! -f "$game/overrides.txt" ] || overrides=(--overrides "$game/overrides.txt")  # functions replaced by hand (runtime/src/overrides.cpp)
+ modules=()
+ if grep -q SNR2 "$elf" || grep -qa xff2 "$elf"; then
+   "${py[@]}" -I "$here/disc.py" modules "$iso" "$game/modules"
+@@ -200,7 +202,7 @@
+   "${py[@]}" -I "$here/windows.py" trim "$game/overlays" "$game/entries.txt" || true
+ fi
+ 
+-translate() { "$tools/eerecomp" "$elf" --entries "$game/entries.txt" "${modules[@]}" "${overlays[@]}" "${toggles[@]}" "${probes[@]}" --out "$generated" | tail -1; }
++translate() { "$tools/eerecomp" "$elf" --entries "$game/entries.txt" "${modules[@]}" "${overlays[@]}" "${toggles[@]}" "${probes[@]}" "${overrides[@]}" --out "$generated" | tail -1; }
+ 
+ echo "== [3/6] machine code to C++"
+ touch "$game/entries.txt"

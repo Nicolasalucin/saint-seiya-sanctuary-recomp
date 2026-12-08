@@ -1,0 +1,318 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -220,6 +220,8 @@
+     target_include_directories(ps2pacetest PRIVATE runtime/include)
+     # --custom-audio (runtime/src/custom_audio.cpp) on a made-up disc, no game needed: ninja ps2audiofilestest
+     add_executable(ps2audiofilestest EXCLUDE_FROM_ALL tests/audio_files.cpp)
++    # --light-particles (runtime/src/gs/gpu/light.hpp) on made-up shape records: ninja ps2lighttest
++    add_executable(ps2lighttest EXCLUDE_FROM_ALL tests/light_particles.cpp)
+     target_link_libraries(ps2audiofilestest PRIVATE ps2runtime)
+     if(WIN32)
+         target_link_libraries(ps2audiofilestest PRIVATE synchronization)
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -120,7 +120,7 @@
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--patches file]\n"
+                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
+-                 "              [--mode normal|fast] [--fps native|50|60|120|180|240|unlimited] [--res-scale 1|2|3|4] [--audio-hd] [--fps-counter] [--sharp-upscale] [--smooth-fps] [--dump-textures <folder>] [--load-textures <folder>] [--custom-audio <folder>] [--help]\n");
++                 "              [--mode normal|fast] [--fps native|50|60|120|180|240|unlimited] [--res-scale 1|2|3|4] [--audio-hd] [--fps-counter] [--sharp-upscale] [--smooth-fps] [--light-particles] [--dump-textures <folder>] [--load-textures <folder>] [--custom-audio <folder>] [--help]\n");
+     return 2;
+ }
+ 
+@@ -143,6 +143,8 @@
+                  "  --smooth-fps         (PS2_SMOOTH_FPS=1) con --fps 60|120|180|240|unlimited: el juego, el sonido y los controles siguen al reloj de la\n"
+                  "                       consola (1x), sin acelerarse. La ventana muestra los cuadros que hace el juego: NO sube los cuadros por segundo\n"
+                  "                       en pantalla. Solo en ventana. Apagado por defecto.\n"
++                 "  --light-particles    (PS2_LIGHT_PARTICLES=1) para GPU modestas: en tandas con mas de 400 particulas translucidas (el polvo de un pilar\n"
++                 "                       al romperse) dibuja una de cada dos. NO es exacto. Apagado por defecto.\n"
+                  "Las variables de entorno siguen valiendo (PS2_FAST_GFX=1, PS2_NO_LIMIT=1, PS2_FPS_CAP=120); la opcion de la linea de comandos manda.\n");
+     return 0;
+ }
+@@ -676,6 +678,8 @@
+             ps2::os::set_env("PS2_AUDIO_HD", "1");
+         } else if (a == "--fps-counter") {
+             ps2::os::set_env("PS2_FPS_COUNTER", "1");
++        } else if (a == "--light-particles") {
++            ps2::os::set_env("PS2_LIGHT_PARTICLES", "1");
+         } else if (a == "--smooth-fps") {
+             // F-0100: with --fps above the console's rate the game keeps the console's clock (window.cpp smooth_rate)
+             ps2::os::set_env("PS2_SMOOTH_FPS", "1");
+@@ -725,7 +729,8 @@
+     char fps[32] = "native";
+     if (on("PS2_NO_LIMIT")) std::snprintf(fps, sizeof fps, "unlimited");
+     else if (cap >= 1.0 && cap <= 1000.0) std::snprintf(fps, sizeof fps, "%g", cap);
+-    std::fprintf(stderr, "[play] Modo: %s | FPS: %s%s\n", fast ? "fast" : parts ? "custom (PS2_FAST_* sueltos, no exacto)" : "normal", fps, on("PS2_SMOOTH_FPS") ? " | smooth-fps" : "");
++    std::fprintf(stderr, "[play] Modo: %s | FPS: %s%s%s\n", fast ? "fast" : parts ? "custom (PS2_FAST_* sueltos, no exacto)" : "normal", fps, on("PS2_SMOOTH_FPS") ? " | smooth-fps" : "",
++                 on("PS2_LIGHT_PARTICLES") ? " | light-particles (no exacto)" : "");
+ }
+ 
+ // The first lines of every log (window or headless) say how the runner was started: the arguments, which show the extras (--widescreen,
+@@ -993,7 +998,7 @@
+         else if (a == "--rtc" && i + 1 < argc) ps2::g_options.rtc_epoch = std::strtoull(argv[++i], nullptr, 10);
+         else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
+         else if ((a == "--mode" || a == "--fps" || a == "--res-scale") && i + 1 < argc) ++i;   // already applied by apply_play_options
+-        else if (a == "--audio-hd" || a == "--fps-counter" || a == "--sharp-upscale" || a == "--smooth-fps") {}   // already applied by apply_play_options
++        else if (a == "--audio-hd" || a == "--fps-counter" || a == "--sharp-upscale" || a == "--smooth-fps" || a == "--light-particles") {}   // already applied by apply_play_options
+         else if ((a == "--dump-textures" || a == "--load-textures" || a == "--custom-audio") && i + 1 < argc) ++i;   // idem
+         else return usage();
+     }
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -2,6 +2,7 @@
+ #include "hwdraw.hpp"
+ #include "overlay.hpp"
+ #include "setup.hpp"
++#include "light.hpp"
+ #include "tiles.hpp"
+ #include "ps2/hitch.hpp"
+ #include "ps2/os.hpp"
+@@ -3041,8 +3042,24 @@
+     }
+ }
+ 
+-// The tile helper may build the lists (tiles.hpp); see flush_batch.
+-bool tiles_to_helper() { return tiles::threaded() && !g_live && !g_bench.capturing && !g_profile_out && !g_bdump.on && !hw::enabled(); }
++// light-particles (light.hpp): PS2_LIGHT_PARTICLES=1 thins a batch's mass of translucent particles before it is drawn. Off by default, not exact.
++// PS2_LIGHT_LOG=1 writes a line for every batch it thins. Off: one flag test per batch.
++bool light_on() {
++    static const bool on = [] { const std::string v = os::env("PS2_LIGHT_PARTICLES"); return !v.empty() && v != "0"; }();
++    return on;
++}
++
++void thin_batch(Batch &b) {
++    static const bool log = !os::env("PS2_LIGHT_LOG").empty();
++    const std::size_t before = b.prims.size() / kPrimWords;
++    const std::size_t after = light::thin(b.prims.data(), before, b.setups.data(), b.setups.size() / kSetupWords);
++    if (after == before) return;
++    b.prims.words.used = b.prims.begin + after * kPrimWords;
++    if (log) std::fprintf(stderr, "[light] frame %llu: batch of %zu shapes drawn with %zu\n", static_cast<unsigned long long>(frame_count()), before, after);
++}
++
++// The tile helper may build the lists (tiles.hpp); see flush_batch. Not with light-particles: the helper would read records before they are thinned.
++bool tiles_to_helper() { return tiles::threaded() && !light_on() && !g_live && !g_bench.capturing && !g_profile_out && !g_bdump.on && !hw::enabled(); }
+ 
+ void flush_batch() {
+     Batch &b = g_batch;
+@@ -3050,6 +3067,8 @@
+         b.key = ~0ull;
+         return;
+     }
++    static_assert(light::kRecordWords == kPrimWords && light::kSetupStride == kSetupWords, "light.hpp reads the shape and set-up records");
++    if (light_on() && !g_live) thin_batch(b);
+     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+     if (g_live) {  // the card takes the batch, or the painter does and the card's pictures are told what it reads and writes
+         static_assert(sizeof(Range) == 16, "the card path reads the texture ranges as pairs of 64-bit numbers");
+--- /dev/null
++++ b/runtime/src/gs/gpu/light.hpp
+@@ -0,0 +1,101 @@
++#pragma once
++// --light-particles (PS2_LIGHT_PARTICLES=1), off by default and NOT exact: in a batch with a mass of translucent particles, every other
++// particle is left out before the batch is drawn. For slow graphics chips, where such dust (a pillar breaking) is a fill-rate load.
++//
++// A "particle" here is a translucent shape (ABE) that is effect-like in how it treats depth: ZMSK; or an alpha test that can fail and
++// then keeps only colour (ATE, ATST not ALWAYS, AFAIL RGB_ONLY: the big soft dust clouds and the fine dust); or one that never passes
++// and keeps the frame (ATE, ATST NEVER, AFAIL FB_ONLY). Other translucent shapes (which this game uses for characters and menus) are
++// never touched. A sprite is one particle; two triangles in a row of the same set-up that share an edge (two corners) are one (a quad).
++//
++// And it must stand alone: a triangle unit with a corner at exactly the place of a corner of any other triangle of the batch is part of a
++// mesh (the armour's reflection layer has the same material as the dust clouds) and is never dropped.
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <algorithm>
++#include <utility>
++#include <vector>
++
++namespace ps2::gs::light {
++
++constexpr std::size_t kRecordWords = 28, kSetupStride = 40;
++constexpr std::uint32_t kThreshold = 400;  // particle shapes in one batch above which the batch is thinned
++
++// Set-up words: 0 flags (make_setup: 8 ABE, 32 ZMSK, 64 ATE), 7 modes (bits 0..2 ATST, bits 4..5 AFAIL).
++inline bool particle_setup(const std::uint32_t *setup) {
++    const std::uint32_t flags = setup[0];
++    if (!(flags & 8u)) return false;
++    if (flags & 32u) return true;
++    const std::uint32_t atst = setup[7] & 7u, afail = (setup[7] >> 4) & 3u;
++    if (!(flags & 64u) || atst == 1u) return false;
++    return afail == 3u || (atst == 0u && afail == 1u);
++}
++
++// Record words: 0 set-up index, 1 kind (low byte: 0 triangle, 1 sprite), 4..9 the corners of a triangle (x, y floats).
++inline bool particle_shape(const std::uint32_t *rec, const std::uint32_t *setups, std::size_t setup_count) {
++    return (rec[1] & 0xFFu) <= 1u && rec[0] < setup_count && particle_setup(setups + rec[0] * kSetupStride);
++}
++
++inline bool share_edge(const std::uint32_t *a, const std::uint32_t *b) {
++    int shared = 0;
++    for (int i = 0; i < 3; ++i)
++        for (int j = 0; j < 3; ++j)
++            if (std::memcmp(a + 4 + i * 2, b + 4 + j * 2, 8) == 0) {
++                ++shared;
++                break;
++            }
++    return shared >= 2;
++}
++
++// Compacts `records` (count shapes) in place and returns how many are left. With `threshold` particle shapes or fewer nothing is touched.
++// Otherwise the lone particles are numbered in drawing order and the odd ones are dropped; the order of what stays is kept.
++inline std::size_t thin(std::uint32_t *records, std::size_t count, const std::uint32_t *setups, std::size_t setup_count, std::uint32_t threshold = kThreshold) {
++    std::size_t candidates = 0;
++    for (std::size_t i = 0; i < count; ++i) candidates += particle_shape(records + i * kRecordWords, setups, setup_count) ? 1u : 0u;
++    if (candidates <= threshold) return count;  // most batches: nothing else is looked at
++    // units: a shape, or the two triangles of a quad; every triangle of the batch belongs to one, particle or not
++    constexpr std::uint32_t kNone = ~0u;
++    static std::vector<std::uint32_t> unit;                                // per shape
++    static std::vector<std::uint8_t> lone;                                 // per unit: a particle that shares no corner
++    static std::vector<std::pair<std::uint64_t, std::uint32_t>> corners;  // (x, y bits, unit)
++    unit.assign(count, kNone);
++    lone.clear();
++    corners.clear();
++    std::size_t open = count;  // the triangle that opened a particle and has no partner yet
++    for (std::size_t i = 0; i < count; ++i) {
++        const std::uint32_t *rec = records + i * kRecordWords;
++        const bool triangle = (rec[1] & 0xFFu) == 0u, particle = particle_shape(rec, setups, setup_count);
++        if (particle && triangle && open + 1 == i && rec[0] == records[open * kRecordWords] && share_edge(records + open * kRecordWords, rec)) {
++            unit[i] = unit[open];
++            open = count;
++        } else {
++            unit[i] = static_cast<std::uint32_t>(lone.size());
++            lone.push_back(particle ? 1u : 0u);
++            open = particle && triangle ? i : count;
++        }
++        if (triangle)
++            for (int c = 0; c < 3; ++c) {
++                std::uint64_t key;
++                std::memcpy(&key, rec + 4 + c * 2, 8);
++                corners.emplace_back(key, unit[i]);
++            }
++    }
++    std::sort(corners.begin(), corners.end());
++    for (std::size_t i = 1; i < corners.size(); ++i)
++        if (corners[i].first == corners[i - 1].first && corners[i].second != corners[i - 1].second) lone[corners[i].second] = lone[corners[i - 1].second] = 0u;
++    std::size_t particle_shapes = 0;
++    for (std::size_t i = 0; i < count; ++i) particle_shapes += lone[unit[i]];
++    if (particle_shapes <= threshold) return count;
++    std::vector<std::uint8_t> &gone = lone;  // from here on: per unit, dropped
++    std::uint32_t number = 0;
++    for (std::uint8_t &g : gone) g = g ? static_cast<std::uint8_t>(number++ & 1u) : 0u;
++    std::size_t kept = 0;
++    for (std::size_t i = 0; i < count; ++i) {
++        if (gone[unit[i]]) continue;
++        if (kept != i) std::memmove(records + kept * kRecordWords, records + i * kRecordWords, kRecordWords * 4);
++        ++kept;
++    }
++    return kept;
++}
++
++}  // namespace ps2::gs::light
+--- /dev/null
++++ b/tests/light_particles.cpp
+@@ -0,0 +1,106 @@
++// --light-particles (runtime/src/gs/gpu/light.hpp) on made-up shape records, no game needed: ninja ps2lighttest
++#include "../runtime/src/gs/gpu/light.hpp"
++
++#include <cstdio>
++#include <vector>
++
++namespace light = ps2::gs::light;
++
++static int g_failures = 0;
++#define CHECK(x) do { if (!(x)) { std::printf("FAIL %d: %s\n", __LINE__, #x); ++g_failures; } } while (0)
++
++struct Batch {
++    std::vector<std::uint32_t> prims, setups;
++    std::size_t count() const { return prims.size() / light::kRecordWords; }
++    std::uint32_t setup(std::uint32_t flags, std::uint32_t modes) {
++        setups.resize(setups.size() + light::kSetupStride, 0);
++        std::uint32_t *w = setups.data() + setups.size() - light::kSetupStride;
++        w[0] = flags;
++        w[7] = modes;
++        return static_cast<std::uint32_t>(setups.size() / light::kSetupStride - 1);
++    }
++    // a shape with its id in word 2
++    void shape(std::uint32_t set, std::uint32_t kind, std::uint32_t id, std::uint32_t a, std::uint32_t b, std::uint32_t c) {
++        std::vector<std::uint32_t> r(light::kRecordWords, 0);
++        r[0] = set, r[1] = kind, r[2] = id;
++        r[4] = a, r[5] = a, r[6] = b, r[7] = b, r[8] = c, r[9] = c;
++        prims.insert(prims.end(), r.begin(), r.end());
++    }
++    // a quad: two triangles with the corners n, n+1, n+2 and n+1, n+2, n+3
++    void quad(std::uint32_t set, std::uint32_t id) {
++        const std::uint32_t n = 100 + id * 10;
++        shape(set, 0, id, n, n + 1, n + 2);
++        shape(set, 0, id, n + 1, n + 2, n + 3);
++    }
++    std::size_t thin(std::uint32_t threshold) { return light::thin(prims.data(), count(), setups.data(), setups.size() / light::kSetupStride, threshold); }
++    std::uint32_t id(std::size_t i) const { return prims[i * light::kRecordWords + 2]; }
++};
++
++int main() {
++    constexpr std::uint32_t kAbe = 8, kZmsk = 32, kAte = 64, kNeverRgbOnly = 3u << 4;
++    const std::uint32_t dust[40] = {kAbe | kAte, 0, 0, 0, 0, 0, 0, kNeverRgbOnly}, masked[40] = {kAbe | kZmsk}, solid_blend[40] = {kAbe | kAte, 0, 0, 0, 0, 0, 0, 7},
++                        opaque[40] = {kZmsk}, keep_z[40] = {kAbe | kAte, 0, 0, 0, 0, 0, 0, 2u << 4};
++    CHECK(light::particle_setup(dust));
++    CHECK(light::particle_setup(masked));
++    const std::uint32_t cloud[40] = {kAbe | kAte, 0, 0, 0, 0, 0, 0, kNeverRgbOnly | 5u}, always_pass[40] = {kAbe | kAte, 0, 0, 0, 0, 0, 0, kNeverRgbOnly | 1u},
++                        fb_only[40] = {kAbe | kAte, 0, 0, 0, 0, 0, 0, (1u << 4) | 5u}, no_test[40] = {kAbe, 0, 0, 0, 0, 0, 0, kNeverRgbOnly};
++    CHECK(light::particle_setup(cloud));          // GEQUAL, RGB_ONLY: a soft cloud
++    CHECK(!light::particle_setup(always_pass));   // the test never fails: plain translucent geometry
++    CHECK(!light::particle_setup(fb_only));       // writes depth where it passes, keeps the frame where not: characters, menus
++    CHECK(!light::particle_setup(no_test));
++    CHECK(!light::particle_setup(solid_blend));  // translucent with AFAIL KEEP: scenery, characters
++    CHECK(!light::particle_setup(opaque));
++    CHECK(!light::particle_setup(keep_z));       // AFAIL ZB_ONLY writes depth
++    {  // at the threshold nothing is touched; above it every other quad goes, whole, and the other shapes stay in order
++        Batch b;
++        const std::uint32_t p = b.setup(kAbe | kAte, kNeverRgbOnly), s = b.setup(kAbe, 0);
++        b.shape(s, 0, 90, 1, 2, 3);
++        for (std::uint32_t q = 0; q < 4; ++q) b.quad(p, q);
++        b.shape(s, 0, 91, 4, 5, 6);
++        const std::vector<std::uint32_t> before = b.prims;
++        CHECK(b.thin(8) == 10);
++        CHECK(b.prims == before);
++        CHECK(b.thin(7) == 6);
++        const std::uint32_t want[6] = {90, 0, 0, 2, 2, 91};
++        for (int i = 0; i < 6; ++i) CHECK(b.id(i) == want[i]);
++    }
++    {  // a quad whose other half was culled: a lone triangle is a particle of its own and does not take its neighbour with it
++        Batch b;
++        const std::uint32_t p = b.setup(kAbe | kZmsk, 0);
++        b.shape(p, 0, 0, 1, 2, 3);
++        b.quad(p, 1);
++        b.quad(p, 2);
++        CHECK(b.thin(0) == 3);
++        CHECK(b.id(0) == 0 && b.id(1) == 2 && b.id(2) == 2);
++    }
++    {  // sprites are one particle each; lines and unknown set-ups are never dropped
++        Batch b;
++        const std::uint32_t p = b.setup(kAbe | kZmsk, 0);
++        for (std::uint32_t i = 0; i < 5; ++i) b.shape(p, 1, i, 1, 2, 3);
++        b.shape(p, 2, 50, 1, 2, 3);
++        b.shape(7, 1, 51, 1, 2, 3);
++        CHECK(b.thin(0) == 5);
++        const std::uint32_t want[5] = {0, 2, 4, 50, 51};
++        for (int i = 0; i < 5; ++i) CHECK(b.id(i) == want[i]);
++    }
++    {  // a mesh is never thinned, however many shapes it has: quads that share corners with each other or with another layer
++        Batch b;
++        const std::uint32_t p = b.setup(kAbe | kAte, kNeverRgbOnly), base = b.setup(kZmsk, 0);
++        for (std::uint32_t q = 0; q < 6; ++q) {  // a strip: quad q has the corners 2q .. 2q+3, so it shares two with the next one
++            b.shape(p, 0, q, 2 * q, 2 * q + 1, 2 * q + 2);
++            b.shape(p, 0, q, 2 * q + 1, 2 * q + 2, 2 * q + 3);
++        }
++        CHECK(b.thin(0) == 12);
++        Batch c;
++        const std::uint32_t over = c.setup(kAbe | kAte, kNeverRgbOnly), under = c.setup(kZmsk, 0);
++        c.shape(under, 0, 90, 100, 101, 102);  // the opaque layer under quad 0 (same corners)
++        c.quad(over, 0);
++        c.quad(over, 1);
++        c.quad(over, 2);
++        CHECK(c.thin(0) == 5);  // quad 0 stays (a layer of a mesh); of the lone quads 1 and 2 the second goes
++        CHECK(c.id(0) == 90 && c.id(1) == 0 && c.id(2) == 0 && c.id(3) == 1 && c.id(4) == 1);
++        (void)base;
++    }
++    std::printf(g_failures ? "%d failures\n" : "light particles: ok\n", g_failures);
++    return g_failures ? 1 : 0;
++}

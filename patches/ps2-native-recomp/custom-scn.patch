@@ -1,0 +1,114 @@
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -120,7 +120,7 @@
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--patches file]\n"
+                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
+-                 "              [--mode normal|fast] [--fps native|50|60|120|180|240|unlimited] [--res-scale 1|2|3|4] [--audio-hd] [--fps-counter] [--sharp-upscale] [--smooth-fps] [--light-particles] [--dump-textures <folder>] [--load-textures <folder>] [--custom-audio <folder>] [--help]\n");
++                 "              [--mode normal|fast] [--fps native|50|60|120|180|240|unlimited] [--res-scale 1|2|3|4] [--audio-hd] [--fps-counter] [--sharp-upscale] [--smooth-fps] [--light-particles] [--dump-textures <folder>] [--load-textures <folder>] [--custom-audio <folder>] [--custom-scn <folder>] [--help]\n");
+     return 2;
+ }
+ 
+@@ -696,6 +696,11 @@
+             ps2::os::set_env("PS2_CUSTOM_AUDIO", argv[++i]);
+         } else if (a == "--custom-audio") {
+             return false;
++        } else if (a == "--custom-scn" && i + 1 < argc) {
++            // the story's text files (<entry id>.bin) in place of the disc's (runtime/src/custom_audio.cpp); F-0113
++            ps2::os::set_env("PS2_CUSTOM_SCN", argv[++i]);
++        } else if (a == "--custom-scn") {
++            return false;
+         } else if ((a == "--mode" || a == "--fps" || a == "--res-scale") && i + 1 < argc) {
+             const std::string v = argv[++i];
+             if (a == "--res-scale") {
+@@ -999,7 +1004,7 @@
+         else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
+         else if ((a == "--mode" || a == "--fps" || a == "--res-scale") && i + 1 < argc) ++i;   // already applied by apply_play_options
+         else if (a == "--audio-hd" || a == "--fps-counter" || a == "--sharp-upscale" || a == "--smooth-fps" || a == "--light-particles") {}   // already applied by apply_play_options
+-        else if ((a == "--dump-textures" || a == "--load-textures" || a == "--custom-audio") && i + 1 < argc) ++i;   // idem
++        else if ((a == "--dump-textures" || a == "--load-textures" || a == "--custom-audio" || a == "--custom-scn") && i + 1 < argc) ++i;   // idem
+         else return usage();
+     }
+ #ifdef PS2_WINDOW
+--- a/runtime/src/custom_audio.cpp
++++ b/runtime/src/custom_audio.cpp
+@@ -348,7 +348,16 @@
+     g.sizes.clear();
+     g.logged = ~0u;
+     const std::string folder = os::env("PS2_CUSTOM_AUDIO"), log = os::env("PS2_AFS_LOG");
+-    if (folder.empty() && log.empty()) return afs;
++    // Textos (F-0113): PS2_CUSTOM_SCN, o si no esta puesto, la carpeta scn junto a la de sonidos (saves/audio -> saves/scn) si existe.
++    std::string scn_folder = os::env("PS2_CUSTOM_SCN");
++    if (scn_folder.empty() && !folder.empty()) {
++        fs::path base = os::path(folder);
++        if (base.filename().empty()) base = base.parent_path();
++        std::error_code exists;
++        const fs::path sibling = base.parent_path() / "scn";
++        if (fs::is_directory(sibling, exists)) scn_folder = os::utf8(sibling);
++    }
++    if (folder.empty() && log.empty() && scn_folder.empty()) return afs;
+     const std::uint64_t afs_offset = std::uint64_t{afs.sector} * kSectorBytes;
+     std::uint8_t head[12];
+     if (!afs.size || disc(afs_offset, head, sizeof head) != sizeof head || std::memcmp(head, "AFS\0", 4) != 0) {
+@@ -454,6 +463,49 @@
+         held += stream.size();
+         replacements[static_cast<std::uint32_t>(id)] = std::move(stream);
+     }
++    // Text files of the story (F-0113): <entry id>.bin is the whole entry, raw, in PS2_CUSTOM_SCN. Packed the same way as the sounds.
++    std::size_t scn_count = 0;
++    if (!scn_folder.empty()) {
++        std::error_code error;
++        for (fs::directory_iterator it(os::path(scn_folder), error), end; !error && it != end; it.increment(error)) {
++            std::error_code unreadable;  // one bad file must not end the walk
++            if (!it->is_regular_file(unreadable)) continue;
++            const std::string name = os::utf8(it->path().filename());
++            std::string extension = os::utf8(it->path().extension());
++            for (char &c : extension) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
++            if (extension != ".bin") continue;
++            const int id = entry_id(os::utf8(it->path().stem()));
++            if (id < 0 || static_cast<std::uint32_t>(id) >= count) {
++                std::fprintf(stderr, "[scn-files] %s: the name must be an entry id from 0 to %u; not used\n", name.c_str(), count - 1);
++                continue;
++            }
++            if (replacements.count(static_cast<std::uint32_t>(id))) {
++                std::fprintf(stderr, "[scn-files] %s: entry %d is already replaced by a sound; not used\n", name.c_str(), id);
++                continue;
++            }
++            const std::uint64_t length = fs::file_size(it->path(), unreadable);
++            std::vector<std::uint8_t> bytes;
++            std::FILE *in = !unreadable && length && length <= kMostFile ? os::open(os::utf8(it->path()), "rb") : nullptr;
++            if (in) {
++                bytes.resize(static_cast<std::size_t>(length));
++                if (std::fread(bytes.data(), 1, bytes.size(), in) != bytes.size()) bytes.clear();
++                std::fclose(in);
++            }
++            if (bytes.empty()) {
++                std::fprintf(stderr, "[scn-files] %s: cannot read it (or it is empty or larger than 256 MB); not used\n", name.c_str());
++                continue;
++            }
++            if (held + bytes.size() > kMostHeld) {
++                std::fprintf(stderr, "[scn-files] %s: the replacements together would pass 1 GB; not used\n", name.c_str());
++                continue;
++            }
++            std::fprintf(stderr, "[scn-files] entry %d <- %s (%zu bytes)\n", id, name.c_str(), bytes.size());
++            held += bytes.size();
++            replacements[static_cast<std::uint32_t>(id)] = std::move(bytes);
++            ++scn_count;
++        }
++        if (error) std::fprintf(stderr, "[scn-files] cannot read the folder %s\n", scn_folder.c_str());
++    }
+     Extent result = afs;
+     const std::size_t chosen_count = replacements.size();
+     if (chosen_count) {
+@@ -469,8 +521,10 @@
+         }
+     }
+     if (!folder.empty())
+-        std::fprintf(stderr, "[audio-files] %zu of %u entries replaced from %s (%.1f MB in memory)\n", g.moved_at ? chosen_count : std::size_t{0}, count,
++        std::fprintf(stderr, "[audio-files] %zu of %u entries replaced from %s (%.1f MB in memory)\n", g.moved_at ? chosen_count - scn_count : std::size_t{0}, count,
+                      folder.c_str(), g.moved_at ? held / 1048576.0 : 0.0);
++    if (!scn_folder.empty())
++        std::fprintf(stderr, "[scn-files] %zu entries replaced from %s\n", g.moved_at ? scn_count : std::size_t{0}, scn_folder.c_str());
+     g_active = g.log || g.moved_at;
+     return result;
+ }

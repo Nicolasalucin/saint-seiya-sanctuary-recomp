@@ -16,4 +16,11 @@ cd "$SS_ROOT"
 # Sondas de la traducción (eerecomp --probes; runtime/src/probe_hooks.cpp del parche defer-8x8): la lista versionada manda
 mkdir -p games/saintseiya
 cp "$here/config/probes.txt" games/saintseiya/probes.txt
+# Funciones reescritas a mano: lista de enganches y codigo (apagado al correr salvo PS2_OVERRIDES; parche function-overrides)
+# El paquete publicado no los trae: sin ellos queda la version vacia del parche.
+if [ -f "$here/src/overrides/overrides.cpp" ]; then
+  cp "$here/config/overrides.txt" games/saintseiya/overrides.txt
+  cp "$here/src/overrides/overrides.cpp" runtime/src/overrides.cpp
+  cp "$here/src/overrides/overrides_auto.inc" runtime/src/overrides_auto.inc
+fi
 exec bash scripts/port.sh saintseiya "$SS_ISO" --native-only "$@"

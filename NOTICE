@@ -26,6 +26,7 @@ Componentes de terceros (se completa a medida que se incorporan)
 - dbz-bt4-recomp (recomp-code) — GPL-3.0 — referencia de Android, launcher y lockstep.
 - SDL2 — zlib — ventana, mando y audio.
 - Dear ImGui — MIT — launcher.
+- stb_vorbis (Sean Barrett) — dominio público o MIT — lee los .ogg de --custom-audio; lo baja la preparación y no se versiona.
 - LLVM libc++ y libunwind — Apache-2.0 con excepción LLVM — bibliotecas del launcher (vía llvm-mingw).
 - Ghidra (NSA) — Apache-2.0 — herramienta externa, no se redistribuye.
 - ghidra-emotionengine-reloaded, ghidra-ps2sdk — herramientas externas, no se redistribuyen.

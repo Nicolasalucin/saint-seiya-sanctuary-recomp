@@ -205,6 +205,27 @@ void autodetect_paths(Settings &s) {
     if (!is_dir(s.game_dir)) s.game_dir = join(join(s.runtime_dir, "games"), "saintseiya");
 }
 
+void set_runtime_dir(Settings &s, const std::string &dir) {
+    if (dir == s.runtime_dir) return;
+    s.runtime_dir = dir;
+    s.ps2run.clear();
+    s.game_dir.clear();
+    autodetect_paths(s);
+}
+
+void adopt_prepared_runtime(Settings &s) {
+    if (s.runtime_dir.empty()) return;
+#ifdef _WIN32
+    const char *exe = "ps2run.exe";
+#else
+    const char *exe = "ps2run";
+#endif
+    const std::string built = join(join(join(s.runtime_dir, "build"), "native-saintseiya"), exe);  // el que deja prepare-game.sh
+    s.ps2run = is_file(built) ? built : std::string();
+    s.game_dir.clear();
+    autodetect_paths(s);
+}
+
 Settings default_settings(const std::string &start_dir) {
     Settings s;
 #ifndef _WIN32
@@ -269,6 +290,11 @@ std::string display_line(const Command &c) {
     return line;
 }
 
+void set_fps(Settings &s, int fps) {
+    s.fps = fps;
+    if (fps_speeds_up_game(fps)) s.smooth_fps = true;
+}
+
 Command play_command(const Settings &s) {
     Command c;
     c.exe = absolute_path(s.ps2run);
@@ -292,8 +318,11 @@ Command play_command(const Settings &s) {
     if (s.fps_counter) c.args.push_back("--fps-counter");
     if (s.sharp_upscale) c.args.push_back("--sharp-upscale");
     if (s.smooth_fps) c.args.push_back("--smooth-fps");
+    if (s.light_particles) c.args.push_back("--light-particles");
     if (s.dump_textures && !textures_dir(s).empty()) c.args.insert(c.args.end(), {"--dump-textures", absolute_path(textures_dir(s))});
     if (s.load_textures && !textures_dir(s).empty()) c.args.insert(c.args.end(), {"--load-textures", absolute_path(textures_dir(s))});
+    if (s.custom_audio && !audio_dir(s).empty()) c.args.insert(c.args.end(), {"--custom-audio", absolute_path(audio_dir(s))});
+    if (s.latino && latino_ready(s)) c.args.insert(c.args.end(), {"--latino", latino_dir(s)});
     const std::string pads = pad_config_env(s);
     if (!pads.empty()) c.env.emplace_back("SDL_GAMECONTROLLERCONFIG", pads);
     return c;
@@ -347,7 +376,7 @@ Profile profile_from(const Settings &s, const std::string &name) {
 
 void apply_profile(Settings &s, const Profile &p) {
     s.mode = p.mode;
-    s.fps = p.fps;
+    set_fps(s, p.fps);
     s.language = p.language;
     s.fullscreen = p.fullscreen;
     s.widescreen = p.widescreen;
@@ -432,6 +461,27 @@ std::string keys_ini_value(const std::string &text, const std::string &name) {
 std::string textures_dir(const Settings &s) {
     if (s.memcard.empty()) return {};
     return (fs::u8path(absolute_path(s.memcard)).parent_path() / "textures").generic_string();
+}
+
+std::string audio_dir(const Settings &s) {
+    if (s.memcard.empty()) return {};
+    return (fs::u8path(absolute_path(s.memcard)).parent_path() / "audio").generic_string();
+}
+
+std::string latino_dir(const Settings &s) {
+    if (s.memcard.empty()) return {};
+    return (fs::u8path(absolute_path(s.memcard)).parent_path() / "latino").generic_string();
+}
+
+bool latino_ready(const Settings &s) {
+    std::error_code error;
+    const std::string dir = latino_dir(s);
+    return !dir.empty() && fs::is_regular_file(fs::u8path(dir) / "siempre" / "8288.bin", error);
+}
+
+Command latino_command(const Settings &s) {
+    const std::string repo = absolute_path(s.repo_dir);
+    return Command{s.python, {join(join(repo, "tools"), "latino/build.py"), "--iso", absolute_path(s.iso), "--out", latino_dir(s)}, repo, {}};
 }
 
 std::string keys_ini_path(const Settings &s) {
@@ -537,7 +587,7 @@ bool save_settings(const std::string &path, const Settings &s) {
     std::string out;
     for (const auto &t : text) out += std::string(t.first) + '=' + *t.second + '\n';
     out += "mode=" + std::to_string(s.mode) + "\nfps=" + std::to_string(s.fps) + "\nlanguage=" + std::to_string(s.language) + "\nfullscreen=" + (s.fullscreen ? "1" : "0") +
-           "\nwidescreen=" + (s.widescreen ? "1" : "0") + "\nres_scale=" + std::to_string(s.res_scale) + "\naudio_hd=" + (s.audio_hd ? "1" : "0") + "\nfps_counter=" + (s.fps_counter ? "1" : "0") + "\nsharp_upscale=" + (s.sharp_upscale ? "1" : "0") + "\nsmooth_fps=" + (s.smooth_fps ? "1" : "0") + "\ndump_textures=" + (s.dump_textures ? "1" : "0") + "\nload_textures=" + (s.load_textures ? "1" : "0") + "\n";
+           "\nwidescreen=" + (s.widescreen ? "1" : "0") + "\nres_scale=" + std::to_string(s.res_scale) + "\naudio_hd=" + (s.audio_hd ? "1" : "0") + "\nfps_counter=" + (s.fps_counter ? "1" : "0") + "\nsharp_upscale=" + (s.sharp_upscale ? "1" : "0") + "\nsmooth_fps=" + (s.smooth_fps ? "1" : "0") + "\nsmooth_choice=1" + "\ndump_textures=" + (s.dump_textures ? "1" : "0") + "\nload_textures=" + (s.load_textures ? "1" : "0") + "\ncustom_audio=" + (s.custom_audio ? "1" : "0") + "\nlight_particles=" + (s.light_particles ? "1" : "0") + "\nlatino=" + (s.latino ? "1" : "0") + "\n";
     for (const auto &p : s.profiles) {
         if (!valid_profile_name(p.name)) return false;
         out += "profile." + p.name + "=" + std::to_string(p.mode) + "," + std::to_string(p.fps) + "," + std::to_string(p.language) + "," + (p.fullscreen ? "1" : "0") + "," +
@@ -552,6 +602,7 @@ bool load_settings(const std::string &path, Settings &s) {
     std::ifstream f(fs::u8path(path), std::ios::binary);
     if (!f) return false;
     std::string line;
+    bool smooth_choice = false;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const size_t eq = line.find('=');
@@ -578,8 +629,12 @@ bool load_settings(const std::string &path, Settings &s) {
         else if (key == "fps_counter") s.fps_counter = val == "1";
         else if (key == "sharp_upscale") s.sharp_upscale = val == "1";
         else if (key == "smooth_fps") s.smooth_fps = val == "1";
+        else if (key == "light_particles") s.light_particles = val == "1";
+        else if (key == "smooth_choice") smooth_choice = val == "1";
         else if (key == "dump_textures") s.dump_textures = val == "1";
         else if (key == "load_textures") s.load_textures = val == "1";
+        else if (key == "custom_audio") s.custom_audio = val == "1";
+        else if (key == "latino") s.latino = val == "1";
         else if (key.rfind("key.", 0) == 0) {
             const std::string name = key.substr(4);
             if (known_action(name) && !val.empty()) s.keys[name] = val;
@@ -603,6 +658,8 @@ bool load_settings(const std::string &path, Settings &s) {
             }
         }
     }
+    // Ajustes guardados antes de que la casilla se marcara sola (sin smooth_choice): con 60 FPS o mas se marca una vez.
+    if (!smooth_choice && fps_speeds_up_game(s.fps)) s.smooth_fps = true;
     return true;
 }
 

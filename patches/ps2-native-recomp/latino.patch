@@ -1,0 +1,203 @@
+--- a/runtime/include/ps2/custom_audio.hpp
++++ b/runtime/include/ps2/custom_audio.hpp
+@@ -49,6 +49,7 @@
+     // Fills `size` bytes at `offset` of the new AFS; `original` reads the old one (offsets from its own start).
+     void read(std::uint64_t offset, std::uint8_t *out, std::size_t size, const Reader &original) const;
+     int entry_at(std::uint64_t offset, bool &replaced) const;  // the id whose sectors hold `offset`, or -1
++    const std::vector<std::uint8_t> &head() const { return parts_.front().data; }  // the new table; only after build()
+ 
+ private:
+     struct Part {
+@@ -73,3 +74,11 @@
+ void after_read(std::uint64_t offset, void *out, std::size_t size);  // changes the file system's record of the AFS, and logs
+ 
+ }
++
++// Idioma «Latino» (--latino <carpeta>, PS2_LATINO). <carpeta>/siempre/<id>.bin se sirve siempre; <carpeta>/<id>.bin solo
++// mientras el jugador tenga elegido «Latino». La eleccion se guarda en <memory card>.latino.
++namespace ps2::latino {
++bool enabled();
++bool selected();
++void select(bool value);
++}
+--- a/runtime/src/custom_audio.cpp
++++ b/runtime/src/custom_audio.cpp
+@@ -1,7 +1,9 @@
+ #include "ps2/custom_audio.hpp"
+ #include "ps2/os.hpp"
++#include "ps2/system.hpp"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
+@@ -16,6 +18,14 @@
+ 
+ namespace {
+ 
++// Bytes que se ponen encima de lo leido, en posiciones de la imagen: el AFS no cambia de forma.
++struct Overlay {
++    std::uint64_t at;
++    std::vector<std::uint8_t> bytes;
++    bool always;
++};
++std::vector<Overlay> g_overlays;
++
+ constexpr std::size_t kSectorBytes = 2048, kBlock = 18, kPerBlock = 32;
+ constexpr std::uint64_t kMostFile = 256u * 1024 * 1024;
+ constexpr std::size_t kMostHeld = 1024u * 1024 * 1024;  // all the replacements together
+@@ -347,6 +357,8 @@
+     g.starts.clear();
+     g.sizes.clear();
+     g.logged = ~0u;
++    g_overlays.clear();
++    const std::string latin = os::env("PS2_LATINO");
+     const std::string folder = os::env("PS2_CUSTOM_AUDIO"), log = os::env("PS2_AFS_LOG");
+     // Textos (F-0113): PS2_CUSTOM_SCN, o si no esta puesto, la carpeta scn junto a la de sonidos (saves/audio -> saves/scn) si existe.
+     std::string scn_folder = os::env("PS2_CUSTOM_SCN");
+@@ -357,11 +369,11 @@
+         const fs::path sibling = base.parent_path() / "scn";
+         if (fs::is_directory(sibling, exists)) scn_folder = os::utf8(sibling);
+     }
+-    if (folder.empty() && log.empty() && scn_folder.empty()) return afs;
++    if (folder.empty() && log.empty() && scn_folder.empty() && latin.empty()) return afs;
+     const std::uint64_t afs_offset = std::uint64_t{afs.sector} * kSectorBytes;
+     std::uint8_t head[12];
+     if (!afs.size || disc(afs_offset, head, sizeof head) != sizeof head || std::memcmp(head, "AFS\0", 4) != 0) {
+-        std::fprintf(stderr, "[audio-files] this image has no DATA/AFSDATA.AFS: --custom-audio does nothing\n");
++        std::fprintf(stderr, "[audio-files] this image has no DATA/AFSDATA.AFS: --custom-audio, --custom-scn and --latino do nothing\n");
+         return afs;
+     }
+     const std::uint32_t count = le32(head + 4), first_entry = le32(head + 8);
+@@ -525,7 +537,40 @@
+                      folder.c_str(), g.moved_at ? held / 1048576.0 : 0.0);
+     if (!scn_folder.empty())
+         std::fprintf(stderr, "[scn-files] %zu entries replaced from %s\n", g.moved_at ? scn_count : std::size_t{0}, scn_folder.c_str());
+-    g_active = g.log || g.moved_at;
++    if (!latin.empty()) {
++        for (const bool always : {true, false}) {
++            const fs::path where = always ? os::path(latin) / "siempre" : os::path(latin);
++            std::error_code error;
++            for (fs::directory_iterator it(where, error), end; !error && it != end; it.increment(error)) {
++                std::error_code unreadable;
++                const std::string name = os::utf8(it->path().filename());
++                if (!it->is_regular_file(unreadable) || os::utf8(it->path().extension()) != ".bin") continue;
++                const int id = entry_id(os::utf8(it->path().stem()));
++                if (id < 0 || static_cast<std::uint32_t>(id) >= count) {
++                    std::fprintf(stderr, "[latino] %s: el nombre tiene que ser un id de entrada; no se usa\n", name.c_str());
++                    continue;
++                }
++                const std::uint8_t *now = g.moved_at ? g.layout.head().data() + 8 : toc;
++                const std::uint32_t offset = le32(&now[id * 8]), length = le32(&now[id * 8 + 4]);
++                const std::uint64_t size = fs::file_size(it->path(), unreadable);
++                std::vector<std::uint8_t> bytes;
++                std::FILE *in = !unreadable && size && size <= length ? os::open(os::utf8(it->path()), "rb") : nullptr;
++                if (in) {
++                    bytes.resize(static_cast<std::size_t>(size));
++                    if (std::fread(bytes.data(), 1, bytes.size(), in) != bytes.size()) bytes.clear();
++                    std::fclose(in);
++                }
++                if (bytes.empty()) {
++                    std::fprintf(stderr, "[latino] %s: no se puede leer, esta vacio o es mas grande que la entrada (%u bytes); no se usa\n", name.c_str(), length);
++                    continue;
++                }
++                bytes.resize(length);  // relleno con ceros
++                g_overlays.push_back({(g.moved_at ? g.moved_at : afs_offset) + offset, std::move(bytes), always});
++            }
++        }
++        std::fprintf(stderr, "[latino] %zu entradas preparadas desde %s\n", g_overlays.size(), latin.c_str());
++    }
++    g_active = g.log || g.moved_at || !g_overlays.empty();
+     return result;
+ }
+ 
+@@ -539,6 +584,11 @@
+ void after_read(std::uint64_t offset, void *out, std::size_t size) {
+     for (const auto &[at, byte] : g.record)
+         if (at >= offset && at < offset + size) static_cast<std::uint8_t *>(out)[at - offset] = byte;
++    for (const Overlay &o : g_overlays) {
++        const std::uint64_t from = std::max(offset, o.at), to = std::min<std::uint64_t>(offset + size, o.at + o.bytes.size());
++        if (from < to && (o.always || latino::selected()))
++            std::memcpy(static_cast<std::uint8_t *>(out) + (from - offset), o.bytes.data() + (from - o.at), static_cast<std::size_t>(to - from));
++    }
+     if (!g.log) return;
+     std::uint32_t id = ~0u;
+     bool added = false;
+@@ -560,3 +610,44 @@
+ }
+ 
+ }
++
++namespace ps2::latino {
++namespace {
++std::atomic<int> g_choice{-1};  // -1: todavia no se leyo el archivo
++std::string choice_file() { return g_options.memcard_path.empty() ? std::string() : g_options.memcard_path + ".latino"; }
++}
++
++bool enabled() {
++    static const bool on = !os::env("PS2_LATINO").empty();
++    return on;
++}
++
++bool selected() {
++    if (!enabled()) return false;
++    int value = g_choice.load();
++    if (value < 0) {
++        value = 0;
++        const std::string path = choice_file();
++        if (std::FILE *in = path.empty() ? nullptr : os::open(path, "rb")) {
++            value = std::fgetc(in) == '1';
++            std::fclose(in);
++        }
++        int unread = -1;  // si el juego eligio mientras se leia el archivo, vale lo elegido
++        if (!g_choice.compare_exchange_strong(unread, value)) value = unread;
++    }
++    return value != 0;
++}
++
++void select(bool value) {
++    if (!enabled()) return;
++    g_choice.store(value);
++    const std::string path = choice_file();
++    if (std::FILE *out = path.empty() ? nullptr : os::open(path, "wb")) {
++        std::fputc(value ? '1' : '0', out);
++        std::fclose(out);
++    } else if (!path.empty()) {
++        std::fprintf(stderr, "[latino] no se pudo guardar la eleccion en %s\n", path.c_str());
++    }
++    std::fprintf(stderr, "[latino] %s\n", value ? "elegido" : "no elegido");
++}
++}
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -120,7 +120,7 @@
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--patches file]\n"
+                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
+-                 "              [--mode normal|fast] [--fps native|50|60|120|180|240|unlimited] [--res-scale 1|2|3|4] [--audio-hd] [--fps-counter] [--sharp-upscale] [--smooth-fps] [--light-particles] [--dump-textures <folder>] [--load-textures <folder>] [--custom-audio <folder>] [--custom-scn <folder>] [--help]\n");
++                 "              [--mode normal|fast] [--fps native|50|60|120|180|240|unlimited] [--res-scale 1|2|3|4] [--audio-hd] [--fps-counter] [--sharp-upscale] [--smooth-fps] [--light-particles] [--dump-textures <folder>] [--load-textures <folder>] [--custom-audio <folder>] [--custom-scn <folder>] [--latino <folder>] [--help]\n");
+     return 2;
+ }
+ 
+@@ -701,6 +701,11 @@
+             ps2::os::set_env("PS2_CUSTOM_SCN", argv[++i]);
+         } else if (a == "--custom-scn") {
+             return false;
++        } else if (a == "--latino" && i + 1 < argc) {
++            // la opcion «Latino» de la pantalla de idiomas (ps2/custom_audio.hpp); tools/latino/build.py hace la carpeta
++            ps2::os::set_env("PS2_LATINO", argv[++i]);
++        } else if (a == "--latino") {
++            return false;
+         } else if ((a == "--mode" || a == "--fps" || a == "--res-scale") && i + 1 < argc) {
+             const std::string v = argv[++i];
+             if (a == "--res-scale") {
+@@ -1004,7 +1009,7 @@
+         else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
+         else if ((a == "--mode" || a == "--fps" || a == "--res-scale") && i + 1 < argc) ++i;   // already applied by apply_play_options
+         else if (a == "--audio-hd" || a == "--fps-counter" || a == "--sharp-upscale" || a == "--smooth-fps" || a == "--light-particles") {}   // already applied by apply_play_options
+-        else if ((a == "--dump-textures" || a == "--load-textures" || a == "--custom-audio" || a == "--custom-scn") && i + 1 < argc) ++i;   // idem
++        else if ((a == "--dump-textures" || a == "--load-textures" || a == "--custom-audio" || a == "--custom-scn" || a == "--latino") && i + 1 < argc) ++i;   // idem
+         else return usage();
+     }
+ #ifdef PS2_WINDOW
